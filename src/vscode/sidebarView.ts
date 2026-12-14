@@ -1,0 +1,230 @@
+import { randomBytes } from 'crypto';
+import * as vscode from 'vscode';
+import type { AgentStatus } from '../types';
+import { buildBranchTree } from '../core/branchTree';
+import { HARNESS_ICON_DIR, harnessIconFile, type IconTheme } from '../core/harnessIcons';
+import { timeAgo } from '../core/sessions';
+import { STATUS_LABELS } from '../core/status';
+import type {
+  AgentProjectView,
+  GitProjectView,
+  SidebarState,
+  ViewMode,
+  WebviewToExtensionMessage,
+} from '../webview/protocol';
+import type { AgentManager } from './agents';
+import { HARNESS_NAMES } from './harnesses';
+import type { ProjectManager } from './projects';
+
+export const VIEW_ID = 'agentComposer.main';
+export const VIEW_TITLES: Record<ViewMode, string> = {
+  agent: 'Agent View',
+  git: 'Git View',
+};
+
+function currentIconTheme(): IconTheme {
+  const kind = vscode.window.activeColorTheme.kind;
+  return kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight ? 'light' : 'dark';
+}
+
+/**
+ * Single Activity Bar WebviewView supporting both Agent View (default) and Git View,
+ * switched via the view title bar toggle button.
+ */
+export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+  private view: vscode.WebviewView | undefined;
+  private viewMode: ViewMode;
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly projects: ProjectManager,
+    private readonly agents: AgentManager,
+    initialMode: ViewMode = 'agent',
+  ) {
+    this.viewMode = initialMode;
+    this.disposables.push(
+      projects.onDidChange(() => this.pushState()),
+      agents.onDidChange(() => {
+        this.updateBadge();
+        this.pushState();
+      }),
+      vscode.window.onDidChangeActiveColorTheme(() => this.pushState()),
+    );
+  }
+
+  get mode(): ViewMode {
+    return this.viewMode;
+  }
+
+  async setMode(mode: ViewMode): Promise<void> {
+    this.viewMode = mode;
+    if (this.view) this.view.title = VIEW_TITLES[mode];
+    await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', mode);
+    this.pushState();
+  }
+
+  resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    webviewView.title = VIEW_TITLES[this.viewMode];
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.extensionUri, 'dist'),
+        vscode.Uri.joinPath(this.extensionUri, 'media'),
+      ],
+    };
+    webviewView.webview.html = this.buildHtml(webviewView.webview);
+    webviewView.webview.onDidReceiveMessage((msg: WebviewToExtensionMessage) => {
+      void this.onMessage(msg);
+    });
+    webviewView.onDidDispose(() => {
+      if (this.view === webviewView) this.view = undefined;
+    });
+    this.updateBadge();
+    this.pushState();
+  }
+
+  /** Builds the full SidebarState snapshot for both Agent View and Git View (also exposed for integration testing). */
+  buildState(webview?: vscode.Webview): SidebarState {
+    const theme = currentIconTheme();
+    const iconUriFor = (harness: 'claude' | 'codex' | 'antigravity', status: AgentStatus): string => {
+      const fileUri = vscode.Uri.joinPath(this.extensionUri, HARNESS_ICON_DIR, harnessIconFile(harness, status, theme));
+      return webview ? webview.asWebviewUri(fileUri).toString() : fileUri.toString();
+    };
+
+    const agentProjects: AgentProjectView[] = this.projects.list().map((p) => {
+      const agents = this.agents.listForProject(p.id).map((a) => {
+        const open = this.agents.isOpen(a.id);
+        const status: AgentStatus = open ? a.status : 'stopped';
+        const summary = this.agents.summaryFor(a);
+        return {
+          id: a.id,
+          harness: a.harness,
+          harnessName: HARNESS_NAMES[a.harness],
+          summary: summary ?? HARNESS_NAMES[a.harness],
+          hasConversationSummary: !!summary,
+          status,
+          statusLabel: STATUS_LABELS[status],
+          open,
+          branch: a.branch,
+          detachedHead: a.detachedHead,
+          cwd: a.cwd,
+          worktree: a.worktree,
+          iconUri: iconUriFor(a.harness, status),
+          lastActiveLabel: timeAgo(a.lastActiveAt ?? a.createdAt),
+        };
+      });
+      return {
+        id: p.id,
+        root: p.root,
+        mainRoot: p.mainRoot,
+        name: p.name,
+        isWorktree: p.isWorktree,
+        isGitRepo: p.isGitRepo,
+        branch: p.branch,
+        detachedHead: p.detachedHead,
+        diff: this.projects.diffFor(p.id),
+        agents,
+      };
+    });
+
+    const gitProjects: GitProjectView[] = this.projects.listGitRepos().map((repo) => ({
+      id: repo.id,
+      mainRoot: repo.mainRoot,
+      name: repo.name,
+      isGitRepo: repo.isGitRepo,
+      currentBranch: repo.currentBranch,
+      detachedHead: repo.detachedHead,
+      diff: repo.diff,
+      localBranches: buildBranchTree(repo.local, repo.mainRoot, repo.currentBranch, `local:${repo.mainRoot}`),
+      remoteBranches: buildBranchTree(repo.remote, repo.mainRoot, repo.currentBranch, `remote:${repo.mainRoot}`),
+      localCount: repo.local.length,
+      remoteCount: repo.remote.length,
+    }));
+
+    return { mode: this.viewMode, agentProjects, gitProjects };
+  }
+
+  pushState(): void {
+    if (!this.view) return;
+    const state = this.buildState(this.view.webview);
+    void this.view.webview.postMessage({ type: 'state', state });
+  }
+
+  updateBadge(): void {
+    if (!this.view) return;
+    const n = this.agents.needsYouCount();
+    this.view.badge = n ? { value: n, tooltip: `${n} agent${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you` } : undefined;
+  }
+
+  private async onMessage(msg: WebviewToExtensionMessage): Promise<void> {
+    if (!msg || typeof msg.type !== 'string') return;
+    switch (msg.type) {
+      case 'ready':
+        this.pushState();
+        break;
+      case 'addProject':
+        await vscode.commands.executeCommand('agentComposer.addProject');
+        break;
+      case 'newAgent':
+        await vscode.commands.executeCommand('agentComposer.newAgent', msg.projectId);
+        break;
+      case 'openDiff':
+        await vscode.commands.executeCommand('agentComposer.openUncommittedChanges', msg.projectId);
+        break;
+      case 'activateAgent':
+        await vscode.commands.executeCommand('agentComposer.resumeAgent', msg.agentId);
+        break;
+      case 'openAgentOnBranch':
+        await vscode.commands.executeCommand('agentComposer.openAgentOnBranch', {
+          mainRoot: msg.mainRoot,
+          branch: msg.branch,
+          remote: msg.remote,
+          remoteRef: msg.remoteRef,
+        });
+        break;
+      case 'checkoutBranch':
+        await vscode.commands.executeCommand('agentComposer.checkoutBranch', {
+          mainRoot: msg.mainRoot,
+          branch: msg.branch,
+          remote: msg.remote,
+          remoteRef: msg.remoteRef,
+        });
+        break;
+    }
+  }
+
+  private buildHtml(webview: vscode.Webview): string {
+    const nonce = randomBytes(16).toString('base64');
+    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'webview.css'));
+    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview.js'));
+    const csp = [
+      "default-src 'none'",
+      `style-src ${webview.cspSource}`,
+      `img-src ${webview.cspSource} data:`,
+      `script-src 'nonce-${nonce}'`,
+      "object-src 'none'",
+      "base-uri 'none'",
+    ].join('; ');
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="${csp}">
+  <title>Agent Composer</title>
+  <link rel="stylesheet" href="${styleUri}">
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+  }
+
+  dispose(): void {
+    this.disposables.forEach((d) => d.dispose());
+  }
+}
