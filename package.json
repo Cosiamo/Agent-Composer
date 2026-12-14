@@ -2,7 +2,7 @@
   "name": "agent-composer",
   "displayName": "Agent Composer",
   "description": "Manage projects, Git branches, worktrees, and Claude Code, Codex, and Antigravity agent tabs side by side in VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
