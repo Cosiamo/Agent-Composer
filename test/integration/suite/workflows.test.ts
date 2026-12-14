@@ -36,10 +36,18 @@ test('activates in Agent View by default, toggles to Git View, and serves MCP wi
   const editor = await vscode.window.showTextDocument(doc);
   editor.selection = new vscode.Selection(0, 0, 1, 19);
 
+  // Wait for VS Code's asynchronous selection event to update WindowState and target this window explicitly.
+  let selRes: any;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    selRes = await mcpCall(api, 'get_selection', { windowId: api.windowId });
+    if (selRes?.selection) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
   const windowsRes = await mcpCall(api, 'list_windows');
   assert.ok(windowsRes.windows.length >= 1);
-  const selRes = await mcpCall(api, 'get_selection');
-  assert.ok(selRes.selection);
+  assert.ok(selRes?.selection);
   assert.equal(norm(selRes.selection.path), norm(path.join(repo, 'src', 'a.ts')));
   assert.equal(selRes.selection.startLine, 1);
   assert.equal(selRes.selection.endLine, 2);
