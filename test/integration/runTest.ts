@@ -89,11 +89,20 @@ async function main(): Promise<void> {
   );
 
   try {
+    const ciLinuxArgs = process.env.CI === 'true' && process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : [];
     await runTests({
       ...(codeExeOverride() ? { vscodeExecutablePath: codeExeOverride() } : { version: 'stable' }),
       extensionDevelopmentPath: root,
       extensionTestsPath: path.join(__dirname, 'suite', 'index'),
-      launchArgs: [repo, '--user-data-dir', userData, '--disable-extensions', '--skip-welcome', '--skip-release-notes'],
+      launchArgs: [
+        repo,
+        ...ciLinuxArgs,
+        '--user-data-dir',
+        userData,
+        '--disable-extensions',
+        '--skip-welcome',
+        '--skip-release-notes',
+      ],
       extensionTestsEnv: { AC_TEST_REPO: repo, AC_TEST_WORK: work },
     });
   } finally {
