@@ -1,0 +1,383 @@
+:root {
+  color-scheme: light dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  line-height: 1.4;
+  user-select: none;
+}
+
+main {
+  padding: 4px 0 16px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+/* Empty state */
+.empty-state {
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.empty-state p {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+.primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 28px;
+  padding: 4px 12px;
+  border-radius: 2px;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  font-weight: 500;
+  align-self: flex-start;
+}
+
+.primary-btn:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+/* Lists */
+.project-list,
+.agent-list,
+.branch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.project-section {
+  margin-bottom: 4px;
+}
+
+/* Project header row */
+.project-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 26px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 2px;
+}
+
+.project-header:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.project-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-block-size: 24px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.chevron {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vscode-icon-foreground);
+  transition: transform 120ms ease;
+}
+
+.chevron.expanded {
+  transform: rotate(90deg);
+}
+
+.row-icon {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--vscode-icon-foreground);
+}
+
+.row-icon.worktree {
+  color: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+}
+
+.project-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.branch-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.worktree-pill {
+  flex: 0 0 auto;
+  font-size: 0.78em;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+/* Clickable Git diff pill button (+added -removed) */
+.diff-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 22px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBarSectionHeader-background));
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.diff-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+  border-color: var(--vscode-focusBorder);
+}
+
+.diff-added {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+}
+
+.diff-removed {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+}
+
+.icon-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vscode-icon-foreground);
+  opacity: 0.8;
+}
+
+.icon-btn:hover,
+.icon-btn:focus-visible {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+  opacity: 1;
+}
+
+/* Agent rows in Agent View */
+.agent-list {
+  padding: 1px 0 4px;
+}
+
+.agent-row {
+  width: 100%;
+  min-block-size: 28px;
+  padding: 3px 8px 3px 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 2px;
+}
+
+.agent-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.agent-logo {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.agent-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.84em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.agent-status-needs-you {
+  color: var(--vscode-editorWarning-foreground, #facc15);
+  font-weight: 600;
+}
+
+.agent-status-working {
+  color: var(--vscode-textLink-foreground);
+}
+
+.agent-status-done {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+}
+
+/* Closed (resumable) agents: clearly grayed out */
+.agent-row.is-stopped {
+  opacity: 0.55;
+  color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+}
+
+.agent-row.is-stopped:hover {
+  opacity: 0.82;
+}
+
+.agent-row.is-stopped .agent-summary {
+  font-style: italic;
+}
+
+.empty-agents-row {
+  padding: 2px 8px 4px 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.inline-link-btn {
+  color: var(--vscode-textLink-foreground);
+  text-decoration: underline;
+  min-block-size: 22px;
+  padding: 0 2px;
+}
+
+.inline-link-btn:hover {
+  color: var(--vscode-textLink-activeForeground);
+}
+
+/* Git View: Local and Remote branch groups */
+.branch-group {
+  margin: 1px 0;
+}
+
+.group-toggle {
+  width: 100%;
+  min-block-size: 24px;
+  padding: 1px 8px 1px 16px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.86em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.group-toggle:hover {
+  background: var(--vscode-list-hoverBackground);
+  color: var(--vscode-foreground);
+}
+
+.branch-folder-toggle,
+.branch-row {
+  width: 100%;
+  min-block-size: 24px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 8px;
+  padding-left: calc(22px + var(--depth, 0) * 14px);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 2px;
+}
+
+.branch-folder-toggle:hover,
+.branch-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.branch-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.branch-row.is-current .branch-name,
+.branch-row.is-current .row-icon {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+  font-weight: 600;
+}
+
+.branch-badge {
+  flex: 0 0 auto;
+  font-size: 0.78em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.branch-row.is-current .branch-badge {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}

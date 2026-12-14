@@ -1,0 +1,381 @@
+{
+  "name": "agent-composer",
+  "displayName": "Agent Composer",
+  "description": "Manage projects, Git branches, worktrees, and Claude Code, Codex, and Antigravity agent tabs side by side in VS Code.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentComposer",
+          "title": "Agent Composer",
+          "icon": "media/agents.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentComposer": [
+        {
+          "type": "webview",
+          "id": "agentComposer.main",
+          "name": "Agent View"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "agentComposer.showAgentView",
+        "title": "Switch to Agent View",
+        "category": "Agent Composer",
+        "icon": "$(robot)"
+      },
+      {
+        "command": "agentComposer.showGitView",
+        "title": "Switch to Git View",
+        "category": "Agent Composer",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "agentComposer.addProject",
+        "title": "Add Project…",
+        "category": "Agent Composer",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "agentComposer.newAgent",
+        "title": "New Agent…",
+        "category": "Agent Composer",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentComposer.refresh",
+        "title": "Refresh",
+        "category": "Agent Composer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentComposer.removeProject",
+        "title": "Remove Project…",
+        "category": "Agent Composer",
+        "icon": "$(close)"
+      },
+      {
+        "command": "agentComposer.openProjectWindow",
+        "title": "Open in VS Code Window",
+        "category": "Agent Composer",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "agentComposer.openUncommittedChanges",
+        "title": "View Uncommitted Changes",
+        "category": "Agent Composer",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "agentComposer.focusAgent",
+        "title": "Show Agent Tab",
+        "category": "Agent Composer",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "agentComposer.resumeAgent",
+        "title": "Resume Agent",
+        "category": "Agent Composer",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "agentComposer.closeAgent",
+        "title": "Close Agent (/exit)",
+        "category": "Agent Composer",
+        "icon": "$(close)"
+      },
+      {
+        "command": "agentComposer.removeAgent",
+        "title": "Remove from List",
+        "category": "Agent Composer",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "agentComposer.copyAgentOutput",
+        "title": "Copy Output",
+        "category": "Agent Composer",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "agentComposer.viewAgentUsage",
+        "title": "View Usage",
+        "category": "Agent Composer",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "agentComposer.openAgentFolder",
+        "title": "Open Folder in New Window",
+        "category": "Agent Composer",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "agentComposer.openAgentOnBranch",
+        "title": "Open Agent on Branch…",
+        "category": "Agent Composer",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentComposer.checkoutBranch",
+        "title": "Checkout Branch",
+        "category": "Agent Composer",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "agentComposer.openBranchWorktree",
+        "title": "Open Branch as Worktree",
+        "category": "Agent Composer",
+        "icon": "$(repo-forked)"
+      },
+      {
+        "command": "agentComposer.detachWorktree",
+        "title": "Detach Worktree…",
+        "category": "Agent Composer",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "agentComposer.sendSelection",
+        "title": "Send to Agent Tab…",
+        "category": "Agent Composer"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentComposer.showAgentView",
+          "when": "view == agentComposer.main && agentComposer.viewMode != agent",
+          "group": "navigation@0"
+        },
+        {
+          "command": "agentComposer.showGitView",
+          "when": "view == agentComposer.main && agentComposer.viewMode == agent",
+          "group": "navigation@0"
+        },
+        {
+          "command": "agentComposer.addProject",
+          "when": "view == agentComposer.main",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentComposer.newAgent",
+          "when": "view == agentComposer.main",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentComposer.refresh",
+          "when": "view == agentComposer.main",
+          "group": "navigation@3"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "agentComposer.focusAgent",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'agent-running'",
+          "group": "1_open@1"
+        },
+        {
+          "command": "agentComposer.resumeAgent",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'agent-stopped'",
+          "group": "1_open@1"
+        },
+        {
+          "command": "agentComposer.copyAgentOutput",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'agent-running' || webviewSection == 'agent-stopped')",
+          "group": "2_inspect@1"
+        },
+        {
+          "command": "agentComposer.viewAgentUsage",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'agent-running' || webviewSection == 'agent-stopped')",
+          "group": "2_inspect@2"
+        },
+        {
+          "command": "agentComposer.openAgentFolder",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'agent-running' || webviewSection == 'agent-stopped')",
+          "group": "3_folder@1"
+        },
+        {
+          "command": "agentComposer.closeAgent",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'agent-running'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "agentComposer.removeAgent",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'agent-stopped'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "agentComposer.newAgent",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'project' || webviewSection == 'project-worktree' || webviewSection == 'git-project')",
+          "group": "0_agent@1"
+        },
+        {
+          "command": "agentComposer.openUncommittedChanges",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'project' || webviewSection == 'project-worktree' || webviewSection == 'git-project') && dirty",
+          "group": "1_git@1"
+        },
+        {
+          "command": "agentComposer.openProjectWindow",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'project' || webviewSection == 'project-worktree' || webviewSection == 'git-project')",
+          "group": "2_open@1"
+        },
+        {
+          "command": "agentComposer.detachWorktree",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'project-worktree' && hasBranch",
+          "group": "3_worktree@1"
+        },
+        {
+          "command": "agentComposer.removeProject",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'project' || webviewSection == 'project-worktree' || webviewSection == 'git-project')",
+          "group": "9_remove@1"
+        },
+        {
+          "command": "agentComposer.openAgentOnBranch",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote' || webviewSection == 'branch-worktree')",
+          "group": "0_agent@1"
+        },
+        {
+          "command": "agentComposer.checkoutBranch",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote') && !current",
+          "group": "1_git@1"
+        },
+        {
+          "command": "agentComposer.openBranchWorktree",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote') && !current",
+          "group": "1_git@2"
+        },
+        {
+          "command": "agentComposer.detachWorktree",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-worktree'",
+          "group": "2_worktree@1"
+        },
+        {
+          "command": "agentComposer.openProjectWindow",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-worktree')",
+          "group": "3_open@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentComposer.sendSelection",
+          "when": "resourceScheme == file",
+          "group": "agentComposer@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "agentComposer.sendSelection",
+          "when": "resourceScheme == file && !explorerResourceIsFolder",
+          "group": "agentComposer@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "agentComposer.showAgentView",
+          "when": "agentComposer.viewMode != agent"
+        },
+        {
+          "command": "agentComposer.showGitView",
+          "when": "agentComposer.viewMode == agent"
+        },
+        {
+          "command": "agentComposer.openAgentOnBranch",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.checkoutBranch",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.openBranchWorktree",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.detachWorktree",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.removeProject",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.removeAgent",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "agentComposer.sendSelection",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "Agent Composer",
+      "properties": {
+        "agentComposer.claudePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `claude` executable. Leave empty to use the one bundled with the installed Claude Code extension (`anthropic.claude-code`)."
+        },
+        "agentComposer.codexPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `codex` executable. Leave empty to use the one bundled with the installed Codex extension (`openai.chatgpt`)."
+        },
+        "agentComposer.antigravityPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `agy` executable. Leave empty to find the installed Antigravity CLI (`agy`)."
+        },
+        "agentComposer.worktreesFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder for new worktrees, as `<folder>/<repo>/<branch>`. Leave empty to create them next to the repository, in `<repo>.worktrees/<branch>`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "compile-tests": "tsc -p tsconfig.test.json",
+    "test:unit": "node --test \"out/test/unit/**/*.test.js\"",
+    "test:integration": "node out/test/integration/runTest.js",
+    "test": "npm run compile-tests && npm run test:unit",
+    "icons": "node scripts/make-harness-icons.mjs",
+    "vsce": "npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/vscode": "~1.95.0",
+    "@vscode/test-electron": "^3.1.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
