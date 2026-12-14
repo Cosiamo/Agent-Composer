@@ -1,0 +1,90 @@
+import type { AgentStatus, DiffStats, HarnessId } from '../types';
+
+export type ViewMode = 'agent' | 'git';
+
+export interface AgentItemView {
+  id: string;
+  harness: HarnessId;
+  harnessName: string;
+  /** One-line summary of the topic discussed with the agent (fallback to harness name before first prompt). */
+  summary: string;
+  hasConversationSummary: boolean;
+  status: AgentStatus;
+  statusLabel: string;
+  /** True when the agent terminal tab is running; false when closed/stopped (grayed out, resumable). */
+  open: boolean;
+  branch?: string;
+  detachedHead?: boolean;
+  cwd: string;
+  worktree: boolean;
+  iconUri: string;
+  lastActiveLabel: string;
+}
+
+export interface AgentProjectView {
+  id: string;
+  root: string;
+  mainRoot: string;
+  name: string;
+  isWorktree: boolean;
+  isGitRepo: boolean;
+  branch?: string;
+  detachedHead?: boolean;
+  diff?: DiffStats;
+  agents: AgentItemView[];
+}
+
+export interface GitBranchFolderView {
+  kind: 'folder';
+  id: string;
+  label: string;
+  prefix: string;
+  children: GitBranchTreeNode[];
+}
+
+export interface GitBranchLeafView {
+  kind: 'branch';
+  id: string;
+  label: string;
+  fullName: string;
+  remote: boolean;
+  remoteRef?: string;
+  /** True when checked out in the repository's main folder. */
+  isCurrent: boolean;
+  /** True when checked out in a linked git worktree. */
+  checkedOutInWorktree: boolean;
+  checkedOutAt?: string;
+}
+
+export type GitBranchTreeNode = GitBranchFolderView | GitBranchLeafView;
+
+export interface GitProjectView {
+  id: string;
+  mainRoot: string;
+  name: string;
+  isGitRepo: boolean;
+  currentBranch?: string;
+  detachedHead?: boolean;
+  diff?: DiffStats;
+  localBranches: GitBranchTreeNode[];
+  remoteBranches: GitBranchTreeNode[];
+  localCount: number;
+  remoteCount: number;
+}
+
+export interface SidebarState {
+  mode: ViewMode;
+  agentProjects: AgentProjectView[];
+  gitProjects: GitProjectView[];
+}
+
+export type ExtensionToWebviewMessage = { type: 'state'; state: SidebarState };
+
+export type WebviewToExtensionMessage =
+  | { type: 'ready' }
+  | { type: 'addProject' }
+  | { type: 'newAgent'; projectId?: string }
+  | { type: 'openDiff'; projectId: string }
+  | { type: 'activateAgent'; agentId: string }
+  | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
+  | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string };
