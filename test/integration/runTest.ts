@@ -1,0 +1,111 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { runTests } from '@vscode/test-electron';
+
+function codeExeOverride(): string | undefined {
+  return process.env.VSCODE_EXE || undefined;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+}
+
+/** Creates a tiny mock CLI executable that stays open until it receives `/exit` on stdin. */
+function writeMockHarness(dir: string): string {
+  const jsPath = path.join(dir, 'mock-agent.js');
+  fs.writeFileSync(
+    jsPath,
+    [
+      "const readline = require('readline');",
+      'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+      "rl.on('line', (line) => {",
+      "  if (line.trim() === '/exit') process.exit(0);",
+      '});',
+      'setInterval(() => {}, 60000);',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    const cmdPath = path.join(dir, 'mock-agent.cmd');
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`);
+    return cmdPath;
+  }
+  const shPath = path.join(dir, 'mock-agent.sh');
+  fs.writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, { mode: 0o755 });
+  return shPath;
+}
+
+async function main(): Promise<void> {
+  const root = path.resolve(__dirname, '..', '..', '..');
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-composer-it-')));
+  const repo = path.join(work, 'sample-repo');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+
+  git(repo, 'init', '-b', 'master');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  git(repo, 'remote', 'add', 'origin', 'https://example.invalid/sample-repo.git');
+
+  fs.writeFileSync(path.join(repo, 'src', 'a.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'Initial commit');
+  const masterSha = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'update-ref', 'refs/remotes/origin/master', masterSha);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master');
+
+  git(repo, 'checkout', '-b', 'feature/checkout-test');
+  fs.writeFileSync(path.join(repo, 'src', 'feature.ts'), 'export const feature = true;\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'Feature commit');
+
+  git(repo, 'checkout', '-b', 'feature/remote-only', 'master');
+  fs.writeFileSync(path.join(repo, 'src', 'remote.ts'), 'export const remote = true;\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'Remote branch commit');
+  const remoteSha = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'update-ref', 'refs/remotes/origin/feature/remote-only', remoteSha);
+  git(repo, 'checkout', 'master');
+  git(repo, 'branch', '-D', 'feature/remote-only');
+
+  const mockCli = writeMockHarness(work);
+  const userData = path.join(work, 'user-data');
+  fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+  fs.writeFileSync(
+    path.join(userData, 'User', 'settings.json'),
+    JSON.stringify(
+      {
+        'agentComposer.claudePath': mockCli,
+        'agentComposer.codexPath': mockCli,
+        'agentComposer.antigravityPath': mockCli,
+        'telemetry.telemetryLevel': 'off',
+        'workbench.startupEditor': 'none',
+        'security.workspace.trust.enabled': false,
+      },
+      null,
+      2,
+    ),
+  );
+
+  try {
+    await runTests({
+      ...(codeExeOverride() ? { vscodeExecutablePath: codeExeOverride() } : { version: 'stable' }),
+      extensionDevelopmentPath: root,
+      extensionTestsPath: path.join(__dirname, 'suite', 'index'),
+      launchArgs: [repo, '--user-data-dir', userData, '--disable-extensions', '--skip-welcome', '--skip-release-notes'],
+      extensionTestsEnv: { AC_TEST_REPO: repo, AC_TEST_WORK: work },
+    });
+  } finally {
+    try {
+      fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      // Leave temp folder if a handle lingers briefly on Windows
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
