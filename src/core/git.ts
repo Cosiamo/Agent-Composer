@@ -1,0 +1,483 @@
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import type { DiffStats } from '../types';
+import { samePath } from './paths';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MAX_UNTRACKED_BYTES = 2 * 1024 * 1024;
+
+function gitRaw(cwd: string, args: string[], timeout?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', cwd, ...args],
+      { maxBuffer: 32 * 1024 * 1024, timeout, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(Object.assign(new Error((stderr || err.message).trim()), { code: err.code }));
+        } else {
+          resolve(stdout);
+        }
+      },
+    );
+  });
+}
+
+/** Runs git in `cwd` and resolves with stdout minus trailing whitespace. Rejects with git's stderr. */
+export async function runGit(cwd: string, args: string[]): Promise<string> {
+  return (await gitRaw(cwd, args)).trimEnd();
+}
+
+/** Current branch, including unborn branches. Only exit 1 means detached HEAD; other failures propagate. */
+export async function currentBranch(cwd: string): Promise<string | undefined> {
+  try {
+    const branch = (await gitRaw(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD'], 5000)).trimEnd();
+    if (!branch) throw new Error('Git returned an empty branch name.');
+    return branch;
+  } catch (err: any) {
+    if (err.code === 1) return undefined;
+    throw err;
+  }
+}
+
+export interface RepoInfo {
+  /** Root of this checkout (the worktree folder when `folder` is inside a worktree). */
+  toplevel: string;
+  /** Root of the main checkout, shared by all worktrees. */
+  mainRoot: string;
+  branch?: string;
+}
+
+export async function repoInfo(folder: string): Promise<RepoInfo | undefined> {
+  let lines: string[];
+  try {
+    lines = (
+      await runGit(folder, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+    ).split(/\r?\n/);
+  } catch {
+    return undefined;
+  }
+  const toplevel = path.resolve(lines[0]);
+  const commonDir = path.resolve(lines[1]);
+  const mainRoot = path.basename(commonDir).toLowerCase() === '.git' ? path.dirname(commonDir) : commonDir;
+  let branch: string | undefined;
+  try {
+    branch = (await runGit(folder, ['symbolic-ref', '--short', '-q', 'HEAD'])) || undefined;
+  } catch {
+    branch = undefined; // detached HEAD
+  }
+  return { toplevel, mainRoot, branch };
+}
+
+export async function refExists(repo: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(repo, ['show-ref', '--verify', '--quiet', ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when HEAD points to a valid commit (false on a freshly initialized repo with no commits). */
+export async function hasHeadCommit(cwd: string): Promise<boolean> {
+  try {
+    await runGit(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface BranchInfo {
+  /** Branch name without refs/heads/ or remote prefix (e.g. `feature/x`). */
+  name: string;
+  remote: boolean;
+  /** For remote branches: the full remote ref, e.g. `origin/feature/x`. */
+  remoteRef?: string;
+  /** For remote branches: the remote name, e.g. `origin`. */
+  remoteName?: string;
+  /** Folder where this local branch is checked out (main checkout or a worktree). */
+  checkedOutAt?: string;
+}
+
+/**
+ * Lists ALL local branches (`refs/heads/*`) and ALL remote branches (`refs/remotes/*`, skipping `HEAD` aliases).
+ * Unlike `listBranches`, remote branches are NOT filtered out when a same-named local branch exists.
+ */
+export async function listAllBranches(repo: string): Promise<{ local: BranchInfo[]; remote: BranchInfo[] }> {
+  const out = await runGit(repo, [
+    'for-each-ref',
+    '--format=%(refname)%00%(worktreepath)',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+  const local: BranchInfo[] = [];
+  const remote: BranchInfo[] = [];
+  for (const line of out.split(/\r?\n/).filter(Boolean)) {
+    const [ref, worktreePath] = line.split('\0');
+    if (ref.startsWith('refs/heads/')) {
+      local.push({
+        name: ref.slice('refs/heads/'.length),
+        remote: false,
+        checkedOutAt: worktreePath ? path.resolve(worktreePath) : undefined,
+      });
+    } else if (ref.startsWith('refs/remotes/')) {
+      const short = ref.slice('refs/remotes/'.length); // e.g. origin/feature/x
+      const slash = short.indexOf('/');
+      if (slash < 0) continue;
+      const remoteName = short.slice(0, slash);
+      const name = short.slice(slash + 1);
+      if (!name || name === 'HEAD') continue;
+      remote.push({ name, remote: true, remoteRef: short, remoteName });
+    }
+  }
+  return { local, remote };
+}
+
+/** Local branches followed by remote-only branches (deduplicated by branch name), suitable for quick pickers. */
+export async function listBranches(repo: string): Promise<BranchInfo[]> {
+  const { local, remote } = await listAllBranches(repo);
+  const localNames = new Set(local.map((b) => b.name));
+  const seen = new Set<string>();
+  const remoteOnly = remote.filter((b) => !localNames.has(b.name) && !seen.has(b.name) && seen.add(b.name));
+  return [...local, ...remoteOnly];
+}
+
+export async function listWorktrees(repo: string): Promise<{ path: string; branch?: string }[]> {
+  const out = await runGit(repo, ['worktree', 'list', '--porcelain']);
+  const result: { path: string; branch?: string }[] = [];
+  for (const block of out.split(/\r?\n\r?\n/)) {
+    let wtPath: string | undefined;
+    let branch: string | undefined;
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('worktree ')) wtPath = path.resolve(line.slice('worktree '.length));
+      else if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
+    }
+    if (wtPath) result.push({ path: wtPath, branch });
+  }
+  return result;
+}
+
+export interface SwitchBranchOptions {
+  branch: string;
+  newBranch?: boolean;
+  base?: string;
+  /** Remote ref to track when checking out a remote branch (e.g. `origin/feature/x`). */
+  remoteRef?: string;
+}
+
+/**
+ * Checks out `opts.branch` in `cwd` without using force, reset, or stash.
+ * Rejects cleanly when the branch is already checked out in another worktree or when local changes conflict.
+ */
+export async function switchBranch(cwd: string, opts: SwitchBranchOptions): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+
+  if (opts.newBranch) {
+    if (await refExists(info.mainRoot, `refs/heads/${opts.branch}`)) {
+      throw new Error(`Branch "${opts.branch}" already exists.`);
+    }
+    await runGit(cwd, ['switch', '-c', opts.branch, opts.base ?? 'HEAD']);
+    return;
+  }
+
+  const existing = (await listWorktrees(info.mainRoot)).find((w) => w.branch === opts.branch);
+  if (existing) {
+    if (samePath(existing.path, info.toplevel)) return; // already on this branch here
+    throw new Error(
+      `Branch "${opts.branch}" is already checked out in ${existing.path}. Open an agent in that folder or detach the worktree first.`,
+    );
+  }
+
+  if (await refExists(info.mainRoot, `refs/heads/${opts.branch}`)) {
+    await runGit(cwd, ['switch', '--no-guess', '--', opts.branch]);
+    return;
+  }
+
+  if (opts.remoteRef) {
+    await runGit(cwd, ['switch', '--track', '-c', opts.branch, opts.remoteRef]);
+    return;
+  }
+
+  throw new Error(`The branch "${opts.branch}" does not exist.`);
+}
+
+/** Opens an existing branch checkout in place, or switches the main checkout when the branch is free. */
+export async function checkoutBranchFolder(mainRoot: string, branch: string, remoteRef?: string): Promise<string> {
+  const existing = (await listWorktrees(mainRoot)).find((w) => w.branch === branch);
+  if (existing) {
+    if (!fs.existsSync(existing.path)) throw new Error(`The checkout for ${branch} is missing: ${existing.path}.`);
+    return existing.path;
+  }
+  await switchBranch(mainRoot, { branch, remoteRef });
+  return mainRoot;
+}
+
+/** Default branch: origin/HEAD, then master, then main, then the current branch. */
+export async function defaultBranch(repo: string): Promise<string> {
+  try {
+    const head = await runGit(repo, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+    if (head) return head.replace(/^origin\//, '');
+  } catch {
+    // no origin/HEAD
+  }
+  for (const candidate of ['master', 'main']) {
+    if (await refExists(repo, `refs/heads/${candidate}`)) return candidate;
+  }
+  return (await repoInfo(repo))?.branch ?? 'master';
+}
+
+export function branchSlug(branch: string): string {
+  return branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';
+}
+
+/** `<parent>/<repo>.worktrees/<slug>`, or `<override>/<repo>/<slug>` when a worktrees folder is configured. */
+export function defaultWorktreePath(mainRoot: string, branch: string, override?: string): string {
+  const name = path.basename(mainRoot);
+  const slug = branchSlug(branch);
+  return override ? path.join(override, name, slug) : path.join(path.dirname(mainRoot), `${name}.worktrees`, slug);
+}
+
+export interface AddWorktreeOptions {
+  branch: string;
+  path: string;
+  newBranch?: boolean;
+  base?: string;
+  /** Remote branch ref to track under a new local branch named `branch` (when local doesn't exist yet). */
+  remoteRef?: string;
+}
+
+/**
+ * Creates a worktree for `branch` and returns its folder, with `created: true`. If the branch is already
+ * checked out somewhere (the main checkout or another worktree), returns that folder with `created: false`.
+ * A worktree whose folder was deleted by hand is pruned and created again.
+ */
+export async function addWorktree(repo: string, opts: AddWorktreeOptions): Promise<{ path: string; created: boolean }> {
+  if (!opts.newBranch) {
+    const existing = (await listAllBranches(repo)).local.find((b) => b.name === opts.branch);
+    if (existing?.checkedOutAt) {
+      if (fs.existsSync(existing.checkedOutAt)) return { path: existing.checkedOutAt, created: false };
+      await runGit(repo, ['worktree', 'prune']);
+    }
+  }
+  const target = path.resolve(opts.path);
+  const localExists = await refExists(repo, `refs/heads/${opts.branch}`);
+  if (opts.newBranch) {
+    await runGit(repo, ['worktree', 'add', '-b', opts.branch, target, opts.base ?? 'HEAD']);
+  } else if (opts.remoteRef && !localExists) {
+    await runGit(repo, ['worktree', 'add', '--track', '-b', opts.branch, target, opts.remoteRef]);
+  } else {
+    await runGit(repo, ['worktree', 'add', target, opts.branch]);
+  }
+  return { path: target, created: true };
+}
+
+/** True when the checkout has staged, unstaged or untracked changes. */
+export async function isDirty(cwd: string): Promise<boolean> {
+  return (await runGit(cwd, ['status', '--porcelain', '--untracked-files=all'])).length > 0;
+}
+
+/** Releases a linked worktree's branch without moving HEAD or discarding any local changes. */
+export async function detachWorktree(mainRoot: string, folder: string, expectedBranch: string): Promise<void> {
+  const info = await repoInfo(folder);
+  if (!info || !samePath(info.mainRoot, mainRoot) || !samePath(info.toplevel, folder) || samePath(folder, mainRoot)) {
+    throw new Error('Only a linked worktree of this project can be detached. The main checkout is kept unchanged.');
+  }
+  const registered = (await listWorktrees(mainRoot)).find((w) => samePath(w.path, folder));
+  if (registered?.branch !== expectedBranch || (await currentBranch(folder)) !== expectedBranch) {
+    throw new Error('The worktree branch changed. Refresh the panel and try again.');
+  }
+  await runGit(folder, ['switch', '--detach']);
+}
+
+/** Removes a worktree folder. The branch itself is never deleted. */
+export async function removeWorktree(repo: string, worktreePath: string, force: boolean): Promise<void> {
+  await runGit(repo, ['worktree', 'remove', ...(force ? ['--force'] : []), path.resolve(worktreePath)]);
+}
+
+/**
+ * Removes a worktree folder the user agreed to remove. Retries while a just-closed process still holds the
+ * folder (Windows), and finishes the job when git already unlinked the worktree but couldn't delete the folder.
+ * Refuses the main checkout and any folder that is its own repository. The branch is always kept.
+ */
+export async function removeWorktreeRobust(
+  repo: string,
+  folder: string,
+  force: boolean,
+  attempts = 12,
+  delayMs = 500,
+): Promise<void> {
+  const mainRoot = (await repoInfo(repo))?.mainRoot ?? path.resolve(repo);
+  const fatal = (message: string) => Object.assign(new Error(message), { fatal: true });
+  if (samePath(folder, mainRoot)) throw fatal('Refusing to remove the main checkout.');
+  if (!(await listWorktrees(mainRoot)).some((w) => samePath(w.path, folder))) {
+    throw fatal(`${folder} isn't a worktree of ${mainRoot}, so it wasn't removed.`);
+  }
+  let gitStartedRemoval = false;
+  for (let i = 1; ; i++) {
+    try {
+      const gitEntry = path.join(folder, '.git');
+      if (fs.existsSync(gitEntry)) {
+        if (fs.statSync(gitEntry).isDirectory()) throw fatal(`${folder} is a separate repository, not a worktree.`);
+        gitStartedRemoval = true;
+        await removeWorktree(mainRoot, folder, force);
+      } else if (fs.existsSync(folder)) {
+        if (!gitStartedRemoval) {
+          throw fatal(
+            `${folder} is missing its .git link, so it wasn't removed. Delete it yourself if you no longer need it.`,
+          );
+        }
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+      await runGit(mainRoot, ['worktree', 'prune']);
+      if (!fs.existsSync(folder)) return;
+      throw new Error(`${folder} still exists`);
+    } catch (err: any) {
+      if (err?.fatal || /modified or untracked files/i.test(String(err?.message)) || i >= attempts) throw err;
+      await sleep(delayMs);
+    }
+  }
+}
+
+export interface ChangedFile {
+  status: 'A' | 'M' | 'D' | 'R';
+  /** Path relative to the checkout root, forward slashes. */
+  path: string;
+  oldPath?: string;
+}
+
+function parseNumstatZ(raw: string): { added: number; removed: number; files: Set<string> } {
+  let added = 0;
+  let removed = 0;
+  const files = new Set<string>();
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; ) {
+    const entry = parts[i++];
+    if (!entry) continue;
+    const match = /^(-|\d+)\t(-|\d+)\t(.*)$/.exec(entry);
+    if (!match) continue;
+    const [, a, r, p] = match;
+    if (a !== '-') added += Number(a);
+    if (r !== '-') removed += Number(r);
+    if (p) {
+      files.add(p);
+    } else {
+      // Rename entry with -z: empty path field followed by oldPath\0newPath\0
+      const oldPath = parts[i++];
+      const newPath = parts[i++];
+      files.add(newPath || oldPath || '');
+    }
+  }
+  return { added, removed, files };
+}
+
+function countUntrackedLines(filePath: string): number {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return 0;
+  }
+  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_UNTRACKED_BYTES) return 0;
+  let buf: Buffer;
+  try {
+    buf = fs.readFileSync(filePath);
+  } catch {
+    return 0;
+  }
+  // Treat files containing a NUL byte in the first 8KB as binary.
+  const probeLen = Math.min(buf.length, 8192);
+  for (let i = 0; i < probeLen; i++) {
+    if (buf[i] === 0) return 0;
+  }
+  let lines = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0a) lines++;
+  }
+  if (buf[buf.length - 1] !== 0x0a) lines++;
+  return lines;
+}
+
+/**
+ * Uncommitted working-tree line changes (staged + unstaged + untracked files) relative to HEAD.
+ * Handles repositories with no commits yet (unborn HEAD) gracefully.
+ */
+export async function uncommittedDiffStats(cwd: string): Promise<DiffStats> {
+  let added = 0;
+  let removed = 0;
+  const files = new Set<string>();
+
+  if (await hasHeadCommit(cwd)) {
+    const tracked = parseNumstatZ(await gitRaw(cwd, ['diff', 'HEAD', '--numstat', '-M', '-z']));
+    added += tracked.added;
+    removed += tracked.removed;
+    for (const f of tracked.files) files.add(f);
+  } else {
+    const cached = parseNumstatZ(await gitRaw(cwd, ['diff', '--cached', '--numstat', '-M', '-z']));
+    const unstaged = parseNumstatZ(await gitRaw(cwd, ['diff', '--numstat', '-M', '-z']));
+    added += cached.added + unstaged.added;
+    removed += cached.removed + unstaged.removed;
+    for (const f of cached.files) files.add(f);
+    for (const f of unstaged.files) files.add(f);
+  }
+
+  const untracked = (await gitRaw(cwd, ['ls-files', '--others', '--exclude-standard', '-z']))
+    .split('\0')
+    .filter(Boolean);
+  for (const rel of untracked) {
+    files.add(rel);
+    added += countUntrackedLines(path.join(cwd, rel));
+  }
+
+  return { added, removed, files: files.size, dirty: files.size > 0 };
+}
+
+function parseNameStatusZ(raw: string): ChangedFile[] {
+  const parts = raw.split('\0').filter((p) => p !== '');
+  const files: ChangedFile[] = [];
+  for (let i = 0; i < parts.length; ) {
+    const code = parts[i++];
+    const kind = code[0];
+    if (kind === 'R' || kind === 'C') {
+      const oldPath = parts[i++];
+      const newPath = parts[i++];
+      files.push(kind === 'R' ? { status: 'R', path: newPath, oldPath } : { status: 'A', path: newPath });
+    } else {
+      const p = parts[i++];
+      files.push({ status: kind === 'A' ? 'A' : kind === 'D' ? 'D' : 'M', path: p });
+    }
+  }
+  return files;
+}
+
+/** Working-tree changes (staged, unstaged, and untracked files) against HEAD (or empty tree when HEAD is unborn). */
+export async function uncommittedChangedFiles(cwd: string): Promise<ChangedFile[]> {
+  const hasHead = await hasHeadCommit(cwd);
+  const byPath = new Map<string, ChangedFile>();
+  if (hasHead) {
+    for (const f of parseNameStatusZ(await gitRaw(cwd, ['diff', '--name-status', '-M', '-z', 'HEAD']))) {
+      byPath.set(f.path, f);
+    }
+  } else {
+    for (const f of parseNameStatusZ(await gitRaw(cwd, ['diff', '--cached', '--name-status', '-M', '-z']))) {
+      byPath.set(f.path, f);
+    }
+    for (const f of parseNameStatusZ(await gitRaw(cwd, ['diff', '--name-status', '-M', '-z']))) {
+      if (!byPath.has(f.path)) byPath.set(f.path, f);
+    }
+  }
+  const untracked = (await gitRaw(cwd, ['ls-files', '--others', '--exclude-standard', '-z']))
+    .split('\0')
+    .filter(Boolean);
+  for (const p of untracked) {
+    if (!byPath.has(p)) byPath.set(p, { status: 'A', path: p });
+  }
+  return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Contents of `relPath` at `ref`, exactly as committed. */
+export async function showFile(cwd: string, ref: string, relPath: string): Promise<string> {
+  return gitRaw(cwd, ['show', `${ref}:${relPath.replace(/\\/g, '/')}`]);
+}
