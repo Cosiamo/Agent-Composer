@@ -363,7 +363,7 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
     } else {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `branch-row${node.isCurrent ? ' is-current' : ''}`;
+      btn.className = `branch-row${node.isCurrent ? ' is-current' : node.checkedOutInWorktree ? ' is-worktree' : ''}`;
       btn.style.setProperty('--depth', String(depth));
       const displayName = node.remote ? (node.remoteRef ?? node.fullName) : node.fullName;
       const suffix = node.remote

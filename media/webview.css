@@ -507,6 +507,12 @@ button:focus-visible {
   font-weight: 600;
 }
 
+.branch-row.is-worktree .branch-name,
+.branch-row.is-worktree .row-icon {
+  color: var(--vscode-charts-orange, #fb923c);
+  font-weight: 600;
+}
+
 .branch-badge {
   flex: 0 0 auto;
   font-size: 0.78em;
@@ -515,6 +521,10 @@ button:focus-visible {
 
 .branch-row.is-current .branch-badge {
   color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+}
+
+.branch-row.is-worktree .branch-badge {
+  color: var(--vscode-charts-orange, #fb923c);
 }
 
 @media (prefers-reduced-motion: reduce) {
