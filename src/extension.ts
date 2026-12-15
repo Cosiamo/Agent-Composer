@@ -23,6 +23,7 @@ import {
   openBranchWorktreeCommand,
   openFolderWindow,
   openProjectWindowCommand,
+  pullRemoteBranchCommand,
 } from './vscode/commands/branches';
 import { resolveAgentId, resolveGitRepoRoot } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
@@ -195,6 +196,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   });
   register('agentComposer.checkoutBranch', (arg?: unknown) =>
     checkoutBranchCommand({ projects, agents }, arg),
+  );
+  register('agentComposer.pullRemoteBranch', (arg?: unknown) =>
+    pullRemoteBranchCommand({ projects, agents }, arg),
   );
   register('agentComposer.openBranchWorktree', (arg?: unknown) =>
     openBranchWorktreeCommand({ projects }, arg),

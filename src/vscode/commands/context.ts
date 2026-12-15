@@ -19,6 +19,7 @@ export interface WebviewContextArg {
   branch?: string;
   remote?: boolean;
   remoteRef?: string;
+  remoteName?: string;
   worktreePath?: string;
 }
 

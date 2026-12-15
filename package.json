@@ -140,6 +140,12 @@
         "icon": "$(git-branch)"
       },
       {
+        "command": "agentComposer.pullRemoteBranch",
+        "title": "Pull Branch",
+        "category": "Agent Composer",
+        "icon": "$(repo-pull)"
+      },
+      {
         "command": "agentComposer.openBranchWorktree",
         "title": "Open Branch as Worktree",
         "category": "Agent Composer",
@@ -243,18 +249,23 @@
         },
         {
           "command": "agentComposer.openAgentOnBranch",
-          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote' || webviewSection == 'branch-worktree')",
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-worktree')",
           "group": "0_agent@1"
         },
         {
           "command": "agentComposer.checkoutBranch",
-          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote') && !current",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-local' && !current",
           "group": "1_git@1"
         },
         {
           "command": "agentComposer.openBranchWorktree",
-          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-remote') && !current",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-local' && !current",
           "group": "1_git@2"
+        },
+        {
+          "command": "agentComposer.pullRemoteBranch",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-remote'",
+          "group": "1_git@1"
         },
         {
           "command": "agentComposer.detachWorktree",
@@ -292,6 +303,10 @@
         },
         {
           "command": "agentComposer.checkoutBranch",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.pullRemoteBranch",
           "when": "false"
         },
         {

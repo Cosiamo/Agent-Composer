@@ -215,6 +215,126 @@ export async function checkoutBranchFolder(mainRoot: string, branch: string, rem
   return mainRoot;
 }
 
+export interface PullRemoteBranchOptions {
+  /** Local branch name without the remote prefix (e.g. `feature/x`). */
+  branch: string;
+  /** Full remote-tracking ref (e.g. `origin/feature/x`). */
+  remoteRef: string;
+  /** Remote name (e.g. `origin`). Derived from `remoteRef` when omitted. */
+  remoteName?: string;
+}
+
+export interface PullRemoteBranchResult {
+  branch: string;
+  remoteRef: string;
+  status: 'created' | 'pulled' | 'up-to-date' | 'ahead';
+}
+
+function resolveRemoteName(remoteRef: string, branch: string, remoteName?: string): string {
+  const candidate =
+    remoteName ||
+    (remoteRef.endsWith(`/${branch}`) && remoteRef.length > branch.length + 1
+      ? remoteRef.slice(0, remoteRef.length - branch.length - 1)
+      : remoteRef.indexOf('/') > 0
+        ? remoteRef.slice(0, remoteRef.indexOf('/'))
+        : '');
+  if (!candidate || candidate.startsWith('-')) {
+    throw new Error(`Invalid remote branch reference "${remoteRef}".`);
+  }
+  return candidate;
+}
+
+async function isAncestor(repo: string, ancestorRef: string, descendantRef: string): Promise<boolean> {
+  try {
+    await gitRaw(repo, ['merge-base', '--is-ancestor', ancestorRef, descendantRef]);
+    return true;
+  } catch (err: any) {
+    if (err.code === 1) return false;
+    throw err;
+  }
+}
+
+/**
+ * Fetches from the remote, then pulls `opts.remoteRef` into local `opts.branch`:
+ * - If `opts.branch` does not exist locally yet, creates a local tracking branch at the fetched remote tip.
+ * - If `opts.branch` is checked out (main repo or a linked worktree), runs `git pull` in that checkout.
+ * - If `opts.branch` exists locally and is not checked out, fast-forwards it without changing HEAD.
+ */
+export async function pullRemoteBranch(
+  mainRoot: string,
+  opts: PullRemoteBranchOptions,
+): Promise<PullRemoteBranchResult> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+  if (!opts.branch || opts.branch.startsWith('-')) {
+    throw new Error(`Invalid branch name "${opts.branch}".`);
+  }
+
+  const remoteName = resolveRemoteName(opts.remoteRef, opts.branch, opts.remoteName);
+  const fullRemoteRef = `refs/remotes/${remoteName}/${opts.branch}`;
+  const fullLocalRef = `refs/heads/${opts.branch}`;
+
+  // 1. Fetch from the remote first so remote-tracking refs are up to date.
+  await runGit(info.mainRoot, ['fetch', remoteName]);
+
+  if (!(await refExists(info.mainRoot, fullRemoteRef))) {
+    throw new Error(`Remote branch "${opts.remoteRef}" was not found after fetching from "${remoteName}".`);
+  }
+
+  // 2. If no local branch exists yet, create a local tracking branch without switching HEAD.
+  if (!(await refExists(info.mainRoot, fullLocalRef))) {
+    await runGit(info.mainRoot, ['branch', '--track', '--', opts.branch, fullRemoteRef]);
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'created' };
+  }
+
+  // 3. If the branch is checked out in the main checkout or a linked worktree, pull directly there.
+  const checkedOut = (await listWorktrees(info.mainRoot)).find((w) => w.branch === opts.branch);
+  if (checkedOut) {
+    if (!fs.existsSync(checkedOut.path)) {
+      throw new Error(`The checkout for "${opts.branch}" is missing: ${checkedOut.path}.`);
+    }
+    const beforeSha = await runGit(checkedOut.path, ['rev-parse', 'HEAD']);
+    await runGit(checkedOut.path, ['pull', remoteName, `refs/heads/${opts.branch}`]);
+    const [afterSha, remoteSha] = await Promise.all([
+      runGit(checkedOut.path, ['rev-parse', 'HEAD']),
+      runGit(info.mainRoot, ['rev-parse', fullRemoteRef]),
+    ]);
+    if (beforeSha !== afterSha) {
+      return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'pulled' };
+    }
+    if (afterSha !== remoteSha && (await isAncestor(info.mainRoot, remoteSha, afterSha))) {
+      return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'ahead' };
+    }
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'up-to-date' };
+  }
+
+  // 4. Local branch exists but isn't checked out: fast-forward it safely without modifying HEAD.
+  const [localSha, remoteSha] = await Promise.all([
+    runGit(info.mainRoot, ['rev-parse', fullLocalRef]),
+    runGit(info.mainRoot, ['rev-parse', fullRemoteRef]),
+  ]);
+  if (localSha === remoteSha) {
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'up-to-date' };
+  }
+  if (await isAncestor(info.mainRoot, localSha, remoteSha)) {
+    await runGit(info.mainRoot, [
+      'update-ref',
+      '-m',
+      `pull ${opts.remoteRef}: fast-forward`,
+      fullLocalRef,
+      remoteSha,
+      localSha,
+    ]);
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'pulled' };
+  }
+  if (await isAncestor(info.mainRoot, remoteSha, localSha)) {
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'ahead' };
+  }
+  throw new Error(
+    `Local branch "${opts.branch}" has diverged from ${opts.remoteRef}. Check out "${opts.branch}" first to merge or rebase it.`,
+  );
+}
+
 /** Default branch: origin/HEAD, then master, then main, then the current branch. */
 export async function defaultBranch(repo: string): Promise<string> {
   try {

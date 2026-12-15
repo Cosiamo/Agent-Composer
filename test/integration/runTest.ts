@@ -40,19 +40,22 @@ async function main(): Promise<void> {
   const root = path.resolve(__dirname, '..', '..', '..');
   const work = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-composer-it-')));
   const repo = path.join(work, 'sample-repo');
+  const bareOrigin = path.join(work, 'sample-origin.git');
+  fs.mkdirSync(bareOrigin, { recursive: true });
+  git(bareOrigin, 'init', '--bare', '-b', 'master');
+
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
 
   git(repo, 'init', '-b', 'master');
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'user.name', 'Test');
   git(repo, 'config', 'commit.gpgsign', 'false');
-  git(repo, 'remote', 'add', 'origin', 'https://example.invalid/sample-repo.git');
+  git(repo, 'remote', 'add', 'origin', bareOrigin);
 
   fs.writeFileSync(path.join(repo, 'src', 'a.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'Initial commit');
-  const masterSha = git(repo, 'rev-parse', 'HEAD');
-  git(repo, 'update-ref', 'refs/remotes/origin/master', masterSha);
+  git(repo, 'push', '-u', 'origin', 'master');
   git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master');
 
   git(repo, 'checkout', '-b', 'feature/checkout-test');
@@ -64,8 +67,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(path.join(repo, 'src', 'remote.ts'), 'export const remote = true;\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'Remote branch commit');
-  const remoteSha = git(repo, 'rev-parse', 'HEAD');
-  git(repo, 'update-ref', 'refs/remotes/origin/feature/remote-only', remoteSha);
+  git(repo, 'push', 'origin', 'feature/remote-only');
   git(repo, 'checkout', 'master');
   git(repo, 'branch', '-D', 'feature/remote-only');
 

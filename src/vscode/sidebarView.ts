@@ -305,6 +305,15 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
           remoteRef: msg.remoteRef,
         });
         break;
+      case 'pullRemoteBranch':
+        await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+          mainRoot: msg.mainRoot,
+          branch: msg.branch,
+          remote: true,
+          remoteRef: msg.remoteRef,
+          remoteName: msg.remoteName,
+        });
+        break;
     }
   }
 

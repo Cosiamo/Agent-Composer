@@ -7,7 +7,9 @@ import {
   defaultWorktreePath,
   detachWorktree,
   listWorktrees,
+  pullRemoteBranch,
   switchBranch,
+  type PullRemoteBranchResult,
 } from '../../core/git';
 import { samePath } from '../../core/paths';
 import type { AgentManager } from '../agents';
@@ -32,6 +34,47 @@ export async function checkoutBranchCommand(
       branch: ctx.branch,
       remoteRef: ctx.remote ? ctx.remoteRef : undefined,
     });
+  } finally {
+    await deps.projects.refreshGit();
+    await deps.agents.refreshBranches();
+  }
+}
+
+/** Fetches from the remote and pulls the selected remote branch into its local tracking branch. */
+export async function pullRemoteBranchCommand(
+  deps: { projects: ProjectManager; agents: AgentManager; notify?: (message: string) => Thenable<unknown> },
+  arg?: unknown,
+): Promise<PullRemoteBranchResult> {
+  const ctx = asContextArg(arg);
+  if (!ctx?.mainRoot || !ctx.branch || !ctx.remoteRef) {
+    throw new Error("Right-click a remote branch in a project's Git Tree to pull it.");
+  }
+  const remoteRef = ctx.remoteRef;
+  const branch = ctx.branch;
+  const notify = deps.notify ?? ((msg: string) => vscode.window.showInformationMessage(msg));
+  try {
+    const result = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `Fetching and pulling ${remoteRef}…`,
+      },
+      () =>
+        pullRemoteBranch(ctx.mainRoot!, {
+          branch,
+          remoteRef,
+          remoteName: ctx.remoteName,
+        }),
+    );
+    if (result.status === 'created') {
+      void notify(`Pulled ${remoteRef} into new local branch ${branch}.`);
+    } else if (result.status === 'pulled') {
+      void notify(`Pulled ${remoteRef} into ${branch}.`);
+    } else if (result.status === 'ahead') {
+      void notify(`Local branch ${branch} is ahead of ${remoteRef}.`);
+    } else {
+      void notify(`${branch} is already up to date with ${remoteRef}.`);
+    }
+    return result;
   } finally {
     await deps.projects.refreshGit();
     await deps.agents.refreshBranches();

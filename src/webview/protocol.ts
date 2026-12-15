@@ -55,6 +55,7 @@ export interface GitBranchLeafView {
   fullName: string;
   remote: boolean;
   remoteRef?: string;
+  remoteName?: string;
   /** True when checked out in the repository's main folder. */
   isCurrent: boolean;
   /** True when checked out in a linked git worktree. */
@@ -97,4 +98,5 @@ export type WebviewToExtensionMessage =
   | { type: 'openGitTree'; mainRoot: string }
   | { type: 'showAgentView' }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
-  | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string };
+  | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
+  | { type: 'pullRemoteBranch'; mainRoot: string; branch: string; remoteRef: string; remoteName?: string };

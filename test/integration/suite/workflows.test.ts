@@ -4,7 +4,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import * as vscode from 'vscode';
 import { loadNodeSqlite } from '../../../src/core/antigravitySessions';
-import { currentBranch } from '../../../src/core/git';
+import { currentBranch, runGit } from '../../../src/core/git';
 import { claudeProjectDir } from '../../../src/core/sessions';
 import { externalAgentId } from '../../../src/core/sessionDiscovery';
 import {
@@ -111,6 +111,32 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
       'origin/feature/remote-only',
       'origin/master',
     ]);
+
+    // Pulling a remote-only branch fetches and creates the local tracking branch without switching HEAD
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: 'feature/remote-only',
+      remote: true,
+      remoteRef: 'origin/feature/remote-only',
+      remoteName: 'origin',
+    });
+    assert.equal(await currentBranch(repo), 'master');
+    state = api.sidebar.buildState();
+    assert.deepEqual(flattenBranchNames(state.gitProject!.localBranches), [
+      'feature/checkout-test',
+      'feature/remote-only',
+      'master',
+    ]);
+    // Pulling an already checked-out branch succeeds cleanly
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: 'master',
+      remote: true,
+      remoteRef: 'origin/master',
+      remoteName: 'origin',
+    });
+    await runGit(repo, ['branch', '-D', 'feature/remote-only']);
+    await api.projects.refreshGit();
 
     // Back returns cleanly to Agent View
     await vscode.commands.executeCommand('agentComposer.showAgentView');

@@ -365,24 +365,42 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       btn.type = 'button';
       btn.className = `branch-row${node.isCurrent ? ' is-current' : ''}`;
       btn.style.setProperty('--depth', String(depth));
-      const suffix = node.isCurrent ? ', active branch' : node.checkedOutInWorktree ? ', checked out in worktree' : '';
-      btn.setAttribute('aria-label', `${node.remote ? node.remoteRef ?? node.fullName : node.fullName}${suffix}`);
+      const displayName = node.remote ? (node.remoteRef ?? node.fullName) : node.fullName;
+      const suffix = node.remote
+        ? ', pull remote branch'
+        : node.isCurrent
+          ? ', active branch'
+          : node.checkedOutInWorktree
+            ? ', checked out in worktree'
+            : '';
+      btn.setAttribute('aria-label', `${displayName}${suffix}`);
+      btn.title = node.remote ? `Fetch and pull ${displayName}` : displayName;
       setContext(btn, {
         webviewSection: node.remote ? 'branch-remote' : node.checkedOutInWorktree ? 'branch-worktree' : 'branch-local',
         mainRoot,
         branch: node.fullName,
         remote: node.remote,
         remoteRef: node.remoteRef,
+        remoteName: node.remoteName,
         current: node.isCurrent,
         worktreePath: node.checkedOutInWorktree ? node.checkedOutAt : undefined,
       });
       btn.addEventListener('click', () => {
+        if (node.remote) {
+          vscodeApi.postMessage({
+            type: 'pullRemoteBranch',
+            mainRoot,
+            branch: node.fullName,
+            remoteRef: node.remoteRef ?? node.fullName,
+            remoteName: node.remoteName,
+          });
+          return;
+        }
         vscodeApi.postMessage({
           type: 'openAgentOnBranch',
           mainRoot,
           branch: node.fullName,
-          remote: node.remote,
-          remoteRef: node.remoteRef,
+          remote: false,
         });
       });
 

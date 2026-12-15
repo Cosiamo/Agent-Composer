@@ -84,6 +84,7 @@ export function buildBranchTree(
       fullName: b.name,
       remote: b.remote,
       remoteRef: b.remoteRef,
+      remoteName: b.remoteName,
       isCurrent,
       checkedOutInWorktree,
       checkedOutAt: b.checkedOutAt,
