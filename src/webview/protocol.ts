@@ -63,6 +63,10 @@ export interface GitBranchLeafView {
   checkedOutAt?: string;
   /** Number of commits on the matching remote branch that need to be pulled into the local branch. */
   behindCount?: number;
+  /** For behind local branches: the matched remote ref to pull from (e.g. `origin/feature/x`). */
+  behindRemoteRef?: string;
+  /** For behind local branches: the matched remote name (e.g. `origin`). */
+  behindRemoteName?: string;
 }
 
 export type GitBranchTreeNode = GitBranchFolderView | GitBranchLeafView;

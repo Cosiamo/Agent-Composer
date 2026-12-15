@@ -392,15 +392,18 @@ function renderBranchNodes(
           ? `Fetch and pull ${displayName} (${behindText})`
           : `Fetch and pull ${displayName}`
         : behindText
-          ? `${displayName} (${behindText})`
+          ? `${displayName} (${behindText}${node.behindRemoteRef ? ` from ${node.behindRemoteRef}` : ''})`
           : displayName;
+      const pullRemoteRef = node.remote ? node.remoteRef : node.behindRemoteRef;
+      const pullRemoteName = node.remote ? node.remoteName : node.behindRemoteName;
       setContext(btn, {
         webviewSection: node.remote ? 'branch-remote' : node.checkedOutInWorktree ? 'branch-worktree' : 'branch-local',
         mainRoot,
         branch: node.fullName,
         remote: node.remote,
-        remoteRef: node.remoteRef,
-        remoteName: node.remoteName,
+        remoteRef: pullRemoteRef,
+        remoteName: pullRemoteName,
+        behind: behindCount > 0 && !!pullRemoteRef,
         current: node.isCurrent,
         worktreePath: node.checkedOutInWorktree ? node.checkedOutAt : undefined,
       });

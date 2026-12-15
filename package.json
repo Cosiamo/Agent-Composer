@@ -275,8 +275,8 @@
         },
         {
           "command": "agentComposer.pullRemoteBranch",
-          "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-remote'",
-          "group": "1_git@1"
+          "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-remote' || ((webviewSection == 'branch-local' || webviewSection == 'branch-worktree') && behind))",
+          "group": "1_git@0"
         },
         {
           "command": "agentComposer.detachWorktree",

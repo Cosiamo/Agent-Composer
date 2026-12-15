@@ -101,6 +101,10 @@ export interface BranchInfo {
   checkedOutAt?: string;
   /** Number of commits on the matching remote branch that need to be pulled into the local branch (> 0 when behind). */
   behindCount?: number;
+  /** For behind local branches: the matched remote ref to pull from (e.g. `origin/feature/x`). */
+  behindRemoteRef?: string;
+  /** For behind local branches: the matched remote name (e.g. `origin`). */
+  behindRemoteName?: string;
 }
 
 const REV_LIST_CONCURRENCY = 8;
@@ -219,12 +223,18 @@ export async function listAllBranches(repo: string): Promise<{ local: BranchInfo
       }
     }
     if (!matchedRemote || !matchedRemote.sha || l.sha === matchedRemote.sha) continue;
+    const remoteRef = matchedRemote.info.remoteRef;
+    const remoteName = matchedRemote.info.remoteName;
     pendingPairs.push({
       key: `${l.sha}..${matchedRemote.sha}`,
       fromSha: l.sha,
       toSha: matchedRemote.sha,
       apply: (n) => {
-        if (n > 0) l.info.behindCount = n;
+        if (n > 0) {
+          l.info.behindCount = n;
+          l.info.behindRemoteRef = remoteRef;
+          l.info.behindRemoteName = remoteName;
+        }
       },
     });
   }
@@ -428,7 +438,13 @@ export async function pullRemoteBranch(
   }
 
   const remoteName = resolveRemoteName(opts.remoteRef, opts.branch, opts.remoteName);
-  const fullRemoteRef = `refs/remotes/${remoteName}/${opts.branch}`;
+  const remoteBranch = opts.remoteRef.startsWith(`${remoteName}/`)
+    ? opts.remoteRef.slice(remoteName.length + 1)
+    : opts.branch;
+  if (!remoteBranch || remoteBranch.startsWith('-')) {
+    throw new Error(`Invalid remote branch reference "${opts.remoteRef}".`);
+  }
+  const fullRemoteRef = `refs/remotes/${remoteName}/${remoteBranch}`;
   const fullLocalRef = `refs/heads/${opts.branch}`;
 
   // 1. Fetch from the remote first so remote-tracking refs are up to date.
@@ -451,7 +467,7 @@ export async function pullRemoteBranch(
       throw new Error(`The checkout for "${opts.branch}" is missing: ${checkedOut.path}.`);
     }
     const beforeSha = await runGit(checkedOut.path, ['rev-parse', 'HEAD']);
-    await runGit(checkedOut.path, ['pull', remoteName, `refs/heads/${opts.branch}`]);
+    await runGit(checkedOut.path, ['pull', remoteName, `refs/heads/${remoteBranch}`]);
     const [afterSha, remoteSha] = await Promise.all([
       runGit(checkedOut.path, ['rev-parse', 'HEAD']),
       runGit(info.mainRoot, ['rev-parse', fullRemoteRef]),

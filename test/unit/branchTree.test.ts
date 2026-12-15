@@ -8,7 +8,7 @@ test('buildBranchTree groups slash-separated local branches into folders and mar
   const mainRoot = path.resolve('/repos/app');
   const wtPath = path.resolve('/repos/app.worktrees/feature-auth');
   const branches: BranchInfo[] = [
-    { name: 'master', remote: false, checkedOutAt: mainRoot },
+    { name: 'master', remote: false, checkedOutAt: mainRoot, behindCount: 2, behindRemoteRef: 'origin/master', behindRemoteName: 'origin' },
     { name: 'canary', remote: false },
     { name: 'feature/auth', remote: false, checkedOutAt: wtPath },
     { name: 'feature/ui/sidebar', remote: false },
@@ -36,6 +36,9 @@ test('buildBranchTree groups slash-separated local branches into folders and mar
     assert.equal(master.label, 'master');
     assert.equal(master.isCurrent, true);
     assert.equal(master.checkedOutInWorktree, false);
+    assert.equal(master.behindCount, 2);
+    assert.equal(master.behindRemoteRef, 'origin/master');
+    assert.equal(master.behindRemoteName, 'origin');
   }
 });
 

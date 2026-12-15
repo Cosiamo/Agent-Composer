@@ -82,7 +82,7 @@ export async function pullRemoteBranchCommand(
 ): Promise<PullRemoteBranchResult> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch || !ctx.remoteRef) {
-    throw new Error("Right-click a remote branch in a project's Git Tree to pull it.");
+    throw new Error("Right-click a remote branch or an out-of-sync local branch in a project's Git Tree to pull it.");
   }
   const remoteRef = ctx.remoteRef;
   const branch = ctx.branch;

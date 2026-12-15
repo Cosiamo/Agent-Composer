@@ -383,13 +383,34 @@ test('fetchRemotes updates remote refs and listAllBranches computes behindCount 
     assert.deepEqual(fetchedAll, { remotes: ['origin'] });
 
     branches = await listAllBranches(local);
-    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, 2);
+    const localMaster = branches.local.find((b) => b.name === 'master');
+    assert.equal(localMaster?.behindCount, 2);
+    assert.equal(localMaster?.behindRemoteRef, 'origin/master');
+    assert.equal(localMaster?.behindRemoteName, 'origin');
     assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 2);
     assert.equal(
       branches.remote.find((b) => b.remoteRef === 'origin/feature/remote-only')?.behindCount,
       undefined,
       'Remote-only branch without a matching local branch has no behindCount',
     );
+
+    // Local branch tracking a differently-named remote upstream reports its upstream ref and pulls cleanly
+    git(local, 'branch', '--track', 'local-alias', 'origin/master');
+    git(local, 'update-ref', 'refs/heads/local-alias', git(local, 'rev-parse', 'refs/heads/master'));
+    branches = await listAllBranches(local);
+    const alias = branches.local.find((b) => b.name === 'local-alias');
+    assert.equal(alias?.behindCount, 2);
+    assert.equal(alias?.behindRemoteRef, 'origin/master');
+    assert.equal(alias?.behindRemoteName, 'origin');
+    const pulledAlias = await pullRemoteBranch(local, {
+      branch: 'local-alias',
+      remoteRef: alias!.behindRemoteRef!,
+      remoteName: alias!.behindRemoteName,
+    });
+    assert.equal(pulledAlias.status, 'pulled');
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'local-alias')?.behindCount, undefined);
+    git(local, 'branch', '-D', 'local-alias');
 
     // Single-remote fetch succeeds and unknown remote rejects cleanly
     assert.deepEqual(await fetchRemotes(local, 'origin'), { remotes: ['origin'] });

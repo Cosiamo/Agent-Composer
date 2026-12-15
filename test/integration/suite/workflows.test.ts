@@ -120,24 +120,28 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     await vscode.commands.executeCommand('agentComposer.fetchRemotes', { mainRoot: repo });
     state = api.sidebar.buildState();
     assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, 2);
-    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindCount, 2);
+    const localCheckoutNode = findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test');
+    assert.equal(localCheckoutNode?.behindCount, 2);
+    assert.equal(localCheckoutNode?.behindRemoteRef, 'origin/feature/checkout-test');
+    assert.equal(localCheckoutNode?.behindRemoteName, 'origin');
     assert.equal(
       findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/remote-only', true)?.behindCount,
       undefined,
     );
 
-    // Pulling the out-of-sync remote branch fast-forwards local feature/checkout-test and clears behindCount
+    // Pulling directly from the out-of-sync local branch context fast-forwards it and clears behindCount
     await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
       mainRoot: repo,
-      branch: 'feature/checkout-test',
-      remote: true,
-      remoteRef: 'origin/feature/checkout-test',
-      remoteName: 'origin',
+      branch: localCheckoutNode!.fullName,
+      remote: false,
+      remoteRef: localCheckoutNode!.behindRemoteRef,
+      remoteName: localCheckoutNode!.behindRemoteName,
     });
     assert.equal(await currentBranch(repo), 'master');
     state = api.sidebar.buildState();
     assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, undefined);
     assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindRemoteRef, undefined);
 
     // Pulling a remote-only branch fetches and creates the local tracking branch without switching HEAD
     await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {

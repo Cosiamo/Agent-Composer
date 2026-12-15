@@ -88,7 +88,13 @@ export function buildBranchTree(
       isCurrent,
       checkedOutInWorktree,
       checkedOutAt: b.checkedOutAt,
-      ...(b.behindCount && b.behindCount > 0 ? { behindCount: b.behindCount } : {}),
+      ...(b.behindCount && b.behindCount > 0
+        ? {
+            behindCount: b.behindCount,
+            ...(b.behindRemoteRef ? { behindRemoteRef: b.behindRemoteRef } : {}),
+            ...(b.behindRemoteName ? { behindRemoteName: b.behindRemoteName } : {}),
+          }
+        : {}),
     });
   }
 
