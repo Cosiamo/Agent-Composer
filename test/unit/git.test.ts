@@ -6,27 +6,42 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import {
   addWorktree,
+  applyStash,
   branchSlug,
   checkoutBranchFolder,
+  commitChanges,
   createBranchAtCommit,
   currentBranch,
   defaultBranch,
   defaultWorktreePath,
   detachWorktree,
+  discardWorkingChanges,
+  dropStash,
   fetchRemotes,
   getCommitDetails,
+  getPushStatus,
   isDirty,
   listAllBranches,
   listBranches,
   listCommitLog,
+  listStashes,
+  listWorkingChanges,
   listWorktrees,
+  parsePorcelainStatusZ,
+  popStash,
   pullRemoteBranch,
+  pushCurrentBranch,
   removeWorktreeRobust,
   repoInfo,
   showFile,
+  stageAll,
+  stageFiles,
+  stashChanges,
   switchBranch,
   uncommittedChangedFiles,
   uncommittedDiffStats,
+  unstageAll,
+  unstageFiles,
 } from '../../src/core/git';
 import { samePath } from '../../src/core/paths';
 
@@ -540,6 +555,281 @@ test('listCommitLog, getCommitDetails, and createBranchAtCommit inspect commits,
     await assert.rejects(() => createBranchAtCommit(repo, '-bad', rootSha), /invalid branch/i);
 
     await removeWorktreeRobust(repo, wtPath, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('parsePorcelainStatusZ parses staged, unstaged, partially staged, renamed, untracked, and conflicted files', () => {
+  const raw = [
+    'M  staged.ts',
+    ' M unstaged.ts',
+    'MM partial.ts',
+    'A  added.ts',
+    'D  deleted.ts',
+    'R  new-name.ts\0old-name.ts',
+    '?? untracked.ts',
+    'UU conflict.ts',
+    '!! ignored.log',
+  ].join('\0');
+
+  const parsed = parsePorcelainStatusZ(raw);
+  assert.equal(parsed.length, 8);
+
+  const byPath = new Map(parsed.map((f) => [f.path, f]));
+  assert.deepEqual(byPath.get('staged.ts'), {
+    path: 'staged.ts',
+    status: 'M',
+    indexStatus: 'M',
+    worktreeStatus: ' ',
+    staged: true,
+    unstaged: false,
+    untracked: false,
+    conflicted: false,
+  });
+  assert.equal(byPath.get('unstaged.ts')?.staged, false);
+  assert.equal(byPath.get('unstaged.ts')?.unstaged, true);
+  assert.equal(byPath.get('partial.ts')?.staged, true);
+  assert.equal(byPath.get('partial.ts')?.unstaged, true);
+  assert.equal(byPath.get('new-name.ts')?.status, 'R');
+  assert.equal(byPath.get('new-name.ts')?.oldPath, 'old-name.ts');
+  assert.equal(byPath.get('untracked.ts')?.status, 'U');
+  assert.equal(byPath.get('untracked.ts')?.untracked, true);
+  assert.equal(byPath.get('conflict.ts')?.status, 'C');
+  assert.equal(byPath.get('conflict.ts')?.conflicted, true);
+  assert.equal(byPath.has('ignored.log'), false);
+});
+
+test('working changes: stage/unstage files and all, partial staging, and selective or full discard', async () => {
+  const { dir, repo } = makeRepo();
+  try {
+    // Modify tracked file, add untracked file, add and stage a new file
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'line 1\nline 2 changed\nline 3\nline 4\n');
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'hello\nworld\n');
+    fs.writeFileSync(path.join(repo, 'staged-new.txt'), 'brand new\n');
+    await stageFiles(repo, ['staged-new.txt']);
+
+    let changes = await listWorkingChanges(repo);
+    assert.equal(changes.length, 3);
+    const aEntry = changes.find((f) => f.path === 'a.txt')!;
+    assert.equal(aEntry.staged, false);
+    assert.equal(aEntry.unstaged, true);
+    assert.equal(aEntry.added, 2);
+    assert.equal(aEntry.removed, 1);
+
+    const untrackedEntry = changes.find((f) => f.path === 'untracked.txt')!;
+    assert.equal(untrackedEntry.untracked, true);
+    assert.equal(untrackedEntry.staged, false);
+    assert.equal(untrackedEntry.added, 2);
+
+    const newEntry = changes.find((f) => f.path === 'staged-new.txt')!;
+    assert.equal(newEntry.staged, true);
+    assert.equal(newEntry.unstaged, false);
+    assert.equal(newEntry.status, 'A');
+
+    // Stage a.txt, then edit again to verify partial staging
+    await stageFiles(repo, ['a.txt']);
+    fs.appendFileSync(path.join(repo, 'a.txt'), 'extra unstaged line\n');
+    changes = await listWorkingChanges(repo);
+    const partial = changes.find((f) => f.path === 'a.txt')!;
+    assert.equal(partial.staged, true);
+    assert.equal(partial.unstaged, true);
+
+    // Stage all, then unstage single file, then unstage all
+    await stageAll(repo);
+    changes = await listWorkingChanges(repo);
+    assert.ok(changes.every((f) => f.staged && !f.unstaged));
+
+    await unstageFiles(repo, ['a.txt']);
+    changes = await listWorkingChanges(repo);
+    assert.equal(changes.find((f) => f.path === 'a.txt')?.staged, false);
+    assert.equal(changes.find((f) => f.path === 'untracked.txt')?.staged, true);
+
+    await unstageAll(repo);
+    changes = await listWorkingChanges(repo);
+    assert.ok(changes.every((f) => !f.staged));
+
+    // Re-stage staged-new.txt and discard just that file (removes from index and disk)
+    await stageFiles(repo, ['staged-new.txt']);
+    await discardWorkingChanges(repo, ['staged-new.txt']);
+    assert.equal(fs.existsSync(path.join(repo, 'staged-new.txt')), false);
+
+    // Discard single tracked file a.txt
+    await discardWorkingChanges(repo, ['a.txt']);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'line 1\nline 2\nline 3\n');
+
+    // Remaining untracked file removed by full discard
+    assert.equal((await listWorkingChanges(repo)).length, 1);
+    await discardWorkingChanges(repo);
+    assert.equal((await listWorkingChanges(repo)).length, 0);
+    assert.equal(fs.existsSync(path.join(repo, 'untracked.txt')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('working changes on an unborn repo (no commits yet) support staging, unstaging, and discarding', async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-unborn-wt-')));
+  try {
+    git(dir, 'init', '-b', 'master');
+    git(dir, 'config', 'user.email', 'test@example.com');
+    git(dir, 'config', 'user.name', 'Test');
+    git(dir, 'config', 'commit.gpgsign', 'false');
+
+    fs.writeFileSync(path.join(dir, 'first.txt'), 'hello\n');
+    await stageFiles(dir, ['first.txt']);
+    let changes = await listWorkingChanges(dir);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].staged, true);
+    assert.equal(changes[0].status, 'A');
+
+    await unstageFiles(dir, ['first.txt']);
+    changes = await listWorkingChanges(dir);
+    assert.equal(changes[0].staged, false);
+    assert.equal(changes[0].untracked, true);
+
+    await stageAll(dir);
+    await unstageAll(dir);
+    assert.equal((await listWorkingChanges(dir))[0].staged, false);
+
+    await assert.rejects(() => stashChanges(dir), /before the first commit/i);
+    await discardWorkingChanges(dir);
+    assert.equal((await listWorkingChanges(dir)).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('stashChanges, listStashes, applyStash, popStash, and dropStash manage stashes including untracked files', async () => {
+  const { dir, repo } = makeRepo();
+  try {
+    assert.deepEqual(await listStashes(repo), []);
+    assert.equal(await stashChanges(repo, 'nothing here'), false);
+
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'stashed change\n');
+    fs.writeFileSync(path.join(repo, 'wip.txt'), 'untracked wip\n');
+    assert.equal(await stashChanges(repo, 'WIP feature work'), true);
+    assert.equal(await isDirty(repo), false);
+    assert.equal(fs.existsSync(path.join(repo, 'wip.txt')), false);
+
+    let stashes = await listStashes(repo);
+    assert.equal(stashes.length, 1);
+    assert.equal(stashes[0].ref, 'stash@{0}');
+    assert.match(stashes[0].message, /WIP feature work/);
+
+    // Apply keeps the stash entry while restoring changes
+    await applyStash(repo, 'stash@{0}');
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'stashed change\n');
+    assert.equal(fs.readFileSync(path.join(repo, 'wip.txt'), 'utf8').replace(/\r\n/g, '\n'), 'untracked wip\n');
+    assert.equal((await listStashes(repo)).length, 1);
+
+    // Discard working changes, then pop removes the stash entry
+    await discardWorkingChanges(repo);
+    await popStash(repo, 'stash@{0}');
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'stashed change\n');
+    assert.equal((await listStashes(repo)).length, 0);
+
+    // Stash again and drop it
+    await stashChanges(repo, 'Disposable stash');
+    stashes = await listStashes(repo);
+    assert.equal(stashes.length, 1);
+    await dropStash(repo, 'stash@{0}');
+    assert.equal((await listStashes(repo)).length, 0);
+
+    await assert.rejects(() => dropStash(repo, 'badref'), /invalid stash reference/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('commitChanges, getPushStatus, and pushCurrentBranch track ahead counts and push/publish branches', async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-push-')));
+  try {
+    const bare = path.join(dir, 'origin.git');
+    const repo = path.join(dir, 'local');
+    fs.mkdirSync(bare, { recursive: true });
+    git(bare, 'init', '--bare', '-b', 'master');
+
+    git(dir, 'clone', bare, repo);
+    git(repo, 'config', 'user.email', 'test@example.com');
+    git(repo, 'config', 'user.name', 'Test');
+    git(repo, 'config', 'commit.gpgsign', 'false');
+
+    // Initial unborn state cannot push
+    let status = await getPushStatus(repo);
+    assert.equal(status.hasHeadCommit, false);
+    assert.equal(status.canPush, false);
+    assert.equal(status.aheadCount, 0);
+
+    // Make initial commit and publish master
+    fs.writeFileSync(path.join(repo, 'init.txt'), 'v1\n');
+    await stageAll(repo);
+    await assert.rejects(() => commitChanges(repo, '   '), /enter a commit message/i);
+    const first = await commitChanges(repo, 'Initial commit\n\nSetup repo.');
+    assert.ok(first.hash.length >= 40);
+
+    status = await getPushStatus(repo);
+    assert.equal(status.branch, 'master');
+    assert.equal(status.needsPublish, true);
+    assert.equal(status.canPush, true);
+    assert.equal(status.aheadCount, 1);
+
+    const publishedMaster = await pushCurrentBranch(repo);
+    assert.equal(publishedMaster.published, true);
+    assert.equal(publishedMaster.branch, 'master');
+    assert.equal(publishedMaster.remoteName, 'origin');
+
+    status = await getPushStatus(repo);
+    assert.equal(status.needsPublish, false);
+    assert.equal(status.upstreamRef, 'origin/master');
+    assert.equal(status.aheadCount, 0);
+    assert.equal(status.behindCount, 0);
+
+    // Two new commits on tracked master -> aheadCount === 2
+    fs.writeFileSync(path.join(repo, 'init.txt'), 'v2\n');
+    await stageAll(repo);
+    await commitChanges(repo, 'Second commit');
+    fs.writeFileSync(path.join(repo, 'init.txt'), 'v3\n');
+    await stageAll(repo);
+    await commitChanges(repo, 'Third commit');
+
+    status = await getPushStatus(repo);
+    assert.equal(status.aheadCount, 2);
+    assert.equal(status.needsPublish, false);
+
+    const pushed = await pushCurrentBranch(repo);
+    assert.equal(pushed.published, false);
+    assert.equal((await getPushStatus(repo)).aheadCount, 0);
+    assert.equal(git(bare, 'rev-parse', 'refs/heads/master'), git(repo, 'rev-parse', 'HEAD'));
+
+    // New feature branch without upstream tracks commits not yet on any remote
+    git(repo, 'switch', '-c', 'feature/ahead_test');
+    status = await getPushStatus(repo);
+    assert.equal(status.needsPublish, true);
+    assert.equal(status.aheadCount, 0);
+
+    fs.writeFileSync(path.join(repo, 'feat.txt'), 'feature work\n');
+    await stageAll(repo);
+    await commitChanges(repo, 'Add feature commit');
+
+    status = await getPushStatus(repo);
+    assert.equal(status.needsPublish, true);
+    assert.equal(status.aheadCount, 1);
+
+    const pubFeat = await pushCurrentBranch(repo);
+    assert.equal(pubFeat.published, true);
+    assert.equal(pubFeat.branch, 'feature/ahead_test');
+    status = await getPushStatus(repo);
+    assert.equal(status.needsPublish, false);
+    assert.equal(status.upstreamRef, 'origin/feature/ahead_test');
+    assert.equal(status.aheadCount, 0);
+
+    // Detached HEAD cannot push
+    git(repo, 'switch', '--detach', 'HEAD');
+    status = await getPushStatus(repo);
+    assert.equal(status.detachedHead, true);
+    assert.equal(status.canPush, false);
+    await assert.rejects(() => pushCurrentBranch(repo), /detached HEAD/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

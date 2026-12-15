@@ -1,4 +1,13 @@
-import type { AgentStatus, CommitGraphScope, CommitRefKind, DiffStats, HarnessId } from '../types';
+import type {
+  AgentStatus,
+  CommitGraphScope,
+  CommitRefKind,
+  DiffStats,
+  GitPushStatus,
+  HarnessId,
+  WorkingFileChange,
+  WorkingPanelPosition,
+} from '../types';
 
 export type ViewMode = 'agent' | 'git';
 export type GitSubView = 'branches' | 'tree';
@@ -130,6 +139,31 @@ export interface GitCommitDetailsView {
   files: GitCommitFileView[];
 }
 
+export interface GitStashItemView {
+  ref: string;
+  index: number;
+  message: string;
+  relativeTime: string;
+}
+
+export interface GitWorkingPanelPrefs {
+  position: WorkingPanelPosition;
+  /** Size of the Working Changes panel as a percentage (15–75) of the Git Tree workspace. */
+  sizePct: number;
+  open: boolean;
+}
+
+export interface GitWorkingTreeState {
+  checkoutRoot: string;
+  files: WorkingFileChange[];
+  stagedCount: number;
+  stashes: GitStashItemView[];
+  pushStatus: GitPushStatus;
+  panel: GitWorkingPanelPrefs;
+  loading?: boolean;
+  error?: string;
+}
+
 export interface GitTreeViewState {
   scope: CommitGraphScope;
   rows: GitCommitRowView[];
@@ -137,11 +171,15 @@ export interface GitTreeViewState {
   hasMore: boolean;
   loading?: boolean;
   error?: string;
+  workingTree?: GitWorkingTreeState;
 }
 
 export interface GitProjectView {
   id: string;
   mainRoot: string;
+  /** Active checkout folder for working-tree actions (mainRoot or linked worktree root). */
+  checkoutRoot: string;
+  isWorktreeCheckout?: boolean;
   name: string;
   isGitRepo: boolean;
   currentBranch?: string;
@@ -165,7 +203,8 @@ export interface SidebarState {
 
 export type ExtensionToWebviewMessage =
   | { type: 'state'; state: SidebarState }
-  | { type: 'commitDetails'; mainRoot: string; hash: string; details?: GitCommitDetailsView; error?: string };
+  | { type: 'commitDetails'; mainRoot: string; hash: string; details?: GitCommitDetailsView; error?: string }
+  | { type: 'commitSucceeded'; checkoutRoot: string };
 
 export type WebviewToExtensionMessage =
   | { type: 'ready' }
@@ -174,7 +213,7 @@ export type WebviewToExtensionMessage =
   | { type: 'openDiff'; projectId: string }
   | { type: 'activateAgent'; agentId: string }
   | { type: 'showOlderSessions'; projectId: string }
-  | { type: 'openGitTree'; mainRoot: string }
+  | { type: 'openGitTree'; mainRoot: string; checkoutRoot?: string }
   | { type: 'showAgentView' }
   | { type: 'setGitSubView'; subView: GitSubView }
   | { type: 'setGitTreeScope'; scope: CommitGraphScope }
@@ -192,6 +231,19 @@ export type WebviewToExtensionMessage =
   | { type: 'openCommitChanges'; mainRoot: string; hash: string }
   | { type: 'copyCommitHash'; hash: string }
   | { type: 'createBranchFromCommit'; mainRoot: string; hash: string }
+  | { type: 'setWorkingPanelPrefs'; position?: WorkingPanelPosition; sizePct?: number; open?: boolean }
+  | { type: 'stageFiles'; checkoutRoot: string; paths: string[] }
+  | { type: 'unstageFiles'; checkoutRoot: string; paths: string[] }
+  | { type: 'stageAll'; checkoutRoot: string }
+  | { type: 'unstageAll'; checkoutRoot: string }
+  | { type: 'openWorkingFileDiff'; checkoutRoot: string; file: WorkingFileChange }
+  | { type: 'discardWorkingChanges'; checkoutRoot: string; paths?: string[] }
+  | { type: 'stashChanges'; checkoutRoot: string }
+  | { type: 'popStash'; checkoutRoot: string; ref: string }
+  | { type: 'applyStash'; checkoutRoot: string; ref: string }
+  | { type: 'dropStash'; checkoutRoot: string; ref: string }
+  | { type: 'commitChanges'; checkoutRoot: string; message: string }
+  | { type: 'pushBranch'; checkoutRoot: string }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'pullRemoteBranch'; mainRoot: string; branch: string; remoteRef: string; remoteName?: string };

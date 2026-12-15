@@ -32,7 +32,7 @@ import {
   createBranchFromCommitCommand,
   openCommitChangesCommand,
 } from './vscode/commands/commits';
-import { resolveAgentId, resolveGitRepoRoot } from './vscode/commands/context';
+import { resolveAgentId, resolveGitRepoTarget } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
 import { newAgentCommand, openAgentOnBranchCommand } from './vscode/commands/newAgent';
 import { addProjectFlow, removeProjectFlow } from './vscode/commands/projects';
@@ -83,7 +83,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
     { getProjects: () => projects.list() },
   );
 
-  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents);
+  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents, ctx.globalState);
   const usagePanel = new UsagePanelManager(agents);
 
   await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
@@ -166,8 +166,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
     await sidebar.showAgentView();
   });
   register('agentComposer.showGitView', async (arg?: unknown) => {
-    const mainRoot = await resolveGitRepoRoot(projects, arg);
-    if (mainRoot) await sidebar.showGitTree(mainRoot);
+    const target = await resolveGitRepoTarget(projects, arg);
+    if (target) await sidebar.showGitTree(target.mainRoot, 'branches', target.checkoutRoot);
   });
 
   register('agentComposer.addProject', () =>
@@ -222,7 +222,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   register('agentComposer.openCommitChanges', (arg?: unknown) => openCommitChangesCommand(arg));
   register('agentComposer.createBranchFromCommit', (arg?: unknown) =>
     createBranchFromCommitCommand(
-      { projects, agents, refreshCommitGraph: () => sidebar.refreshCommitGraph() },
+      { projects, agents, refreshCommitGraph: () => sidebar.refreshGitTree() },
       arg,
     ),
   );
@@ -240,7 +240,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       agents.refreshBranches(),
       agents.refreshTitles(),
       agents.refreshDiscovered(projects.list()),
-      sidebar.refreshCommitGraph(),
+      sidebar.refreshGitTree(),
     ]);
     sidebar.pushState();
   });

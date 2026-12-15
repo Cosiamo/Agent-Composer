@@ -1,9 +1,21 @@
 import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
-import type { AgentStatus } from '../types';
+import type {
+  AgentStatus,
+  GitPushStatus,
+  WorkingFileChange,
+  WorkingPanelPosition,
+} from '../types';
 import { buildBranchTree } from '../core/branchTree';
 import { layoutCommitGraph } from '../core/commitGraph';
-import { getCommitDetails, listCommitLog, type CommitGraphScope } from '../core/git';
+import {
+  getCommitDetails,
+  getPushStatus,
+  listCommitLog,
+  listStashes,
+  listWorkingChanges,
+  type CommitGraphScope,
+} from '../core/git';
 import { HARNESS_ICON_DIR, harnessIconFile, type IconTheme } from '../core/harnessIcons';
 import { samePath } from '../core/paths';
 import { DEFAULT_VISIBLE_EXTERNAL_SESSIONS, previousBranchNotice } from '../core/sessionDiscovery';
@@ -15,14 +27,31 @@ import type {
   GitCommitDetailsView,
   GitCommitRowView,
   GitProjectView,
+  GitStashItemView,
   GitSubView,
   GitTreeViewState,
+  GitWorkingPanelPrefs,
+  GitWorkingTreeState,
   SidebarState,
   ViewMode,
   WebviewToExtensionMessage,
 } from '../webview/protocol';
 import type { AgentManager } from './agents';
 import { openCommitFileDiffCommand } from './commands/commits';
+import {
+  applyStashCommand,
+  commitChangesCommand,
+  discardWorkingChangesCommand,
+  dropStashCommand,
+  openWorkingFileDiffCommand,
+  popStashCommand,
+  pushCurrentBranchCommand,
+  stageAllCommand,
+  stageFilesCommand,
+  stashChangesCommand,
+  unstageAllCommand,
+  unstageFilesCommand,
+} from './commands/workingTree';
 import { HARNESS_NAMES } from './harnesses';
 import type { ProjectManager } from './projects';
 
@@ -36,6 +65,41 @@ export const GIT_SUBVIEW_TITLES: Record<GitSubView, string> = {
   tree: 'Git Tree',
 };
 export const DEFAULT_COMMIT_LIMIT = 50;
+const WORKING_PANEL_PREFS_KEY = 'agentComposer.workingPanelPrefs';
+const WORKING_TREE_POLL_MS = 4000;
+const DEFAULT_WORKING_PANEL_PREFS: GitWorkingPanelPrefs = {
+  position: 'bottom',
+  sizePct: 42,
+  open: true,
+};
+const VALID_PANEL_POSITIONS = new Set<WorkingPanelPosition>(['top', 'bottom', 'left', 'right']);
+
+function clampPanelSizePct(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_WORKING_PANEL_PREFS.sizePct;
+  return Math.round(Math.max(15, Math.min(75, value)));
+}
+
+function sanitizePanelPrefs(raw: Partial<GitWorkingPanelPrefs> | undefined): GitWorkingPanelPrefs {
+  const position =
+    raw?.position && VALID_PANEL_POSITIONS.has(raw.position) ? raw.position : DEFAULT_WORKING_PANEL_PREFS.position;
+  const sizePct =
+    typeof raw?.sizePct === 'number' ? clampPanelSizePct(raw.sizePct) : DEFAULT_WORKING_PANEL_PREFS.sizePct;
+  const open = typeof raw?.open === 'boolean' ? raw.open : DEFAULT_WORKING_PANEL_PREFS.open;
+  return { position, sizePct, open };
+}
+
+function emptyPushStatus(branch?: string, detachedHead = false): GitPushStatus {
+  return {
+    branch,
+    detachedHead,
+    hasHeadCommit: false,
+    aheadCount: 0,
+    behindCount: 0,
+    canPush: false,
+    needsPublish: false,
+    remotes: [],
+  };
+}
 
 function formatCommitDate(timestampSec: number): string {
   if (!timestampSec) return '';
@@ -64,9 +128,11 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
   private gitTreeScope: CommitGraphScope = 'all';
   private gitTreeLimit = DEFAULT_COMMIT_LIMIT;
   private selectedGitMainRoot: string | undefined;
+  private selectedGitCheckoutRoot: string | undefined;
   private commitGraphCache:
     | {
         mainRoot: string;
+        checkoutRoot: string;
         scope: CommitGraphScope;
         rows: GitCommitRowView[];
         maxColumns: number;
@@ -76,6 +142,19 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     | undefined;
   private commitGraphLoading = false;
   private commitGraphSeq = 0;
+  private workingTreeCache:
+    | {
+        checkoutRoot: string;
+        files: WorkingFileChange[];
+        stagedCount: number;
+        stashes: GitStashItemView[];
+        pushStatus: GitPushStatus;
+        error?: string;
+      }
+    | undefined;
+  private workingTreeLoading = false;
+  private workingTreeSeq = 0;
+  private workingPanelPrefs: GitWorkingPanelPrefs;
   private readonly externalLimits = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -83,8 +162,16 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly extensionUri: vscode.Uri,
     private readonly projects: ProjectManager,
     private readonly agents: AgentManager,
+    private readonly storage?: vscode.Memento,
   ) {
+    this.workingPanelPrefs = sanitizePanelPrefs(storage?.get<Partial<GitWorkingPanelPrefs>>(WORKING_PANEL_PREFS_KEY));
+    const pollTimer = setInterval(() => {
+      if (this.viewMode === 'git' && this.gitSubView === 'tree' && this.view?.visible) {
+        void this.refreshWorkingTree({ silentIfUnchanged: true });
+      }
+    }, WORKING_TREE_POLL_MS);
     this.disposables.push(
+      new vscode.Disposable(() => clearInterval(pollTimer)),
       projects.onDidChange(() => {
         if (this.viewMode === 'git' && this.selectedGitMainRoot) {
           const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
@@ -92,9 +179,12 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             void this.showAgentView();
             return;
           }
+          if (this.selectedGitCheckoutRoot && !this.projects.findByRoot(this.selectedGitCheckoutRoot)) {
+            this.selectedGitCheckoutRoot = repo.mainRoot;
+          }
           this.syncViewHeader(repo.name);
           if (this.gitSubView === 'tree') {
-            void this.refreshCommitGraph();
+            void this.refreshGitTree();
           }
         }
         this.pushState();
@@ -102,6 +192,11 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       agents.onDidChange(() => {
         this.updateBadge();
         this.pushState();
+      }),
+      vscode.window.onDidChangeWindowState((s) => {
+        if (s.focused && this.viewMode === 'git' && this.gitSubView === 'tree') {
+          void this.refreshWorkingTree({ silentIfUnchanged: true });
+        }
       }),
       vscode.window.onDidChangeActiveColorTheme(() => this.pushState()),
     );
@@ -123,30 +218,69 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     return this.selectedGitMainRoot;
   }
 
+  get selectedCheckoutRoot(): string | undefined {
+    return this.selectedGitCheckoutRoot ?? this.selectedGitMainRoot;
+  }
+
+  get panelPrefs(): GitWorkingPanelPrefs {
+    return { ...this.workingPanelPrefs };
+  }
+
+  private activeCheckoutRoot(): string | undefined {
+    return this.selectedGitCheckoutRoot ?? this.selectedGitMainRoot;
+  }
+
   private syncViewHeader(repoName?: string): void {
     if (!this.view) return;
     this.view.title = this.viewMode === 'git' ? GIT_SUBVIEW_TITLES[this.gitSubView] : VIEW_TITLES.agent;
     this.view.description = this.viewMode === 'git' ? repoName : undefined;
   }
 
-  /** Switches the sidebar to Git Branch View (or Git Tree) for a single repository (identified by `mainRoot`). */
-  async showGitTree(mainRoot: string, subView: GitSubView = 'branches'): Promise<boolean> {
+  /** Updates and persists the Working Changes panel position, size percentage, or open state. */
+  async setWorkingPanelPrefs(patch: Partial<GitWorkingPanelPrefs>): Promise<GitWorkingPanelPrefs> {
+    const next = sanitizePanelPrefs({
+      position: patch.position ?? this.workingPanelPrefs.position,
+      sizePct: patch.sizePct ?? this.workingPanelPrefs.sizePct,
+      open: patch.open ?? this.workingPanelPrefs.open,
+    });
+    const changed =
+      next.position !== this.workingPanelPrefs.position ||
+      next.sizePct !== this.workingPanelPrefs.sizePct ||
+      next.open !== this.workingPanelPrefs.open;
+    this.workingPanelPrefs = next;
+    if (changed && this.storage) {
+      await this.storage.update(WORKING_PANEL_PREFS_KEY, next);
+    }
+    this.pushState();
+    return { ...next };
+  }
+
+  /** Switches the sidebar to Git Branch View (or Git Tree) for a single repository (and optional worktree checkout). */
+  async showGitTree(mainRoot: string, subView: GitSubView = 'branches', checkoutRoot?: string): Promise<boolean> {
     const repo = this.projects.getGitRepo(mainRoot);
     if (!repo || !repo.isGitRepo) return false;
-    const repoChanged = !this.selectedGitMainRoot || !samePath(this.selectedGitMainRoot, repo.mainRoot);
+    const resolvedCheckout =
+      checkoutRoot && this.projects.findByRoot(checkoutRoot) ? checkoutRoot : repo.mainRoot;
+    const repoChanged =
+      !this.selectedGitMainRoot ||
+      !samePath(this.selectedGitMainRoot, repo.mainRoot) ||
+      !this.selectedGitCheckoutRoot ||
+      !samePath(this.selectedGitCheckoutRoot, resolvedCheckout);
     this.viewMode = 'git';
     this.gitSubView = subView;
     this.selectedGitMainRoot = repo.mainRoot;
+    this.selectedGitCheckoutRoot = resolvedCheckout;
     if (repoChanged) {
       this.gitTreeLimit = DEFAULT_COMMIT_LIMIT;
       this.commitGraphCache = undefined;
+      this.workingTreeCache = undefined;
     }
     this.syncViewHeader(repo.name);
     await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'git');
     this.pushState();
     void this.projects.refreshGit();
     if (subView === 'tree') {
-      await this.refreshCommitGraph();
+      await this.refreshGitTree();
     }
     return true;
   }
@@ -156,18 +290,24 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     if (this.viewMode !== 'git' || !this.selectedGitMainRoot) return;
     const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
     if (!repo || !repo.isGitRepo) return;
+    const checkoutRoot = this.activeCheckoutRoot() ?? repo.mainRoot;
     this.gitSubView = subView;
     this.syncViewHeader(repo.name);
     if (subView === 'tree') {
-      const cacheValid =
+      const graphCacheValid =
         this.commitGraphCache &&
         samePath(this.commitGraphCache.mainRoot, repo.mainRoot) &&
+        samePath(this.commitGraphCache.checkoutRoot, checkoutRoot) &&
         this.commitGraphCache.scope === this.gitTreeScope;
-      if (!cacheValid) {
+      if (!graphCacheValid) {
         this.commitGraphLoading = true;
       }
+      const wtCacheValid = this.workingTreeCache && samePath(this.workingTreeCache.checkoutRoot, checkoutRoot);
+      if (!wtCacheValid) {
+        this.workingTreeLoading = true;
+      }
       this.pushState();
-      await this.refreshCommitGraph();
+      await this.refreshGitTree();
     } else {
       this.pushState();
     }
@@ -194,17 +334,29 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     await this.refreshCommitGraph();
   }
 
+  /** Refreshes both the commit graph and working-tree status/stashes/push state for the active Git Tree view. */
+  async refreshGitTree(): Promise<void> {
+    if (this.viewMode !== 'git' || this.gitSubView !== 'tree') return;
+    await Promise.all([this.refreshCommitGraph(), this.refreshWorkingTree()]);
+  }
+
   /** Refreshes the commit graph for the currently selected repository when viewing Git Tree. */
   async refreshCommitGraph(): Promise<void> {
     if (this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) return;
     const mainRoot = this.selectedGitMainRoot;
+    const checkoutRoot = this.activeCheckoutRoot() ?? mainRoot;
     const scope = this.gitTreeScope;
     const limit = this.gitTreeLimit;
     const seq = ++this.commitGraphSeq;
     this.commitGraphLoading = true;
     try {
-      const page = await listCommitLog(mainRoot, { scope, limit });
-      if (seq !== this.commitGraphSeq || this.viewMode !== 'git' || !this.selectedGitMainRoot || !samePath(this.selectedGitMainRoot, mainRoot)) {
+      const page = await listCommitLog(checkoutRoot, { scope, limit });
+      if (
+        seq !== this.commitGraphSeq ||
+        this.viewMode !== 'git' ||
+        !this.selectedGitMainRoot ||
+        !samePath(this.selectedGitMainRoot, mainRoot)
+      ) {
         return;
       }
       const layout = layoutCommitGraph(page.commits);
@@ -229,6 +381,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       }));
       this.commitGraphCache = {
         mainRoot,
+        checkoutRoot,
         scope,
         rows,
         maxColumns: layout.maxColumns,
@@ -238,6 +391,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       if (seq !== this.commitGraphSeq) return;
       this.commitGraphCache = {
         mainRoot,
+        checkoutRoot,
         scope,
         rows: [],
         maxColumns: 0,
@@ -249,6 +403,71 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.commitGraphLoading = false;
         this.pushState();
       }
+    }
+  }
+
+  /** Refreshes changed files, saved stashes, and ahead/push counts for the active Git Tree checkout. */
+  async refreshWorkingTree(opts: { silentIfUnchanged?: boolean } = {}): Promise<void> {
+    if (this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) return;
+    const checkoutRoot = this.activeCheckoutRoot() ?? this.selectedGitMainRoot;
+    const seq = ++this.workingTreeSeq;
+    const prevSerialized =
+      opts.silentIfUnchanged && this.workingTreeCache && samePath(this.workingTreeCache.checkoutRoot, checkoutRoot)
+        ? JSON.stringify(this.workingTreeCache)
+        : undefined;
+    if (!opts.silentIfUnchanged) {
+      this.workingTreeLoading = true;
+    }
+    try {
+      const [files, rawStashes, pushStatus] = await Promise.all([
+        listWorkingChanges(checkoutRoot),
+        listStashes(checkoutRoot),
+        getPushStatus(checkoutRoot),
+      ]);
+      if (
+        seq !== this.workingTreeSeq ||
+        this.viewMode !== 'git' ||
+        this.gitSubView !== 'tree' ||
+        !samePath(this.activeCheckoutRoot() ?? '', checkoutRoot)
+      ) {
+        return;
+      }
+      const stashes: GitStashItemView[] = rawStashes.map((s) => ({
+        ref: s.ref,
+        index: s.index,
+        message: s.message,
+        relativeTime: s.timestamp ? timeAgo(s.timestamp * 1000) : '',
+      }));
+      const nextCache = {
+        checkoutRoot,
+        files,
+        stagedCount: files.filter((f) => f.staged).length,
+        stashes,
+        pushStatus,
+      };
+      this.workingTreeCache = nextCache;
+      this.workingTreeLoading = false;
+      if (prevSerialized && JSON.stringify(nextCache) === prevSerialized) {
+        return;
+      }
+      this.pushState();
+    } catch (err) {
+      if (seq !== this.workingTreeSeq) return;
+      const checkoutProject = this.projects.findByRoot(checkoutRoot);
+      const nextCache = {
+        checkoutRoot,
+        files: [],
+        stagedCount: 0,
+        stashes: [],
+        pushStatus: emptyPushStatus(checkoutProject?.branch, !!checkoutProject?.detachedHead),
+        error: (err as Error).message,
+      };
+      this.workingTreeCache = nextCache;
+      this.workingTreeLoading = false;
+      if (prevSerialized && JSON.stringify(nextCache) === prevSerialized) {
+        return;
+      }
+      this.pushState();
     }
   }
 
@@ -284,9 +503,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.viewMode = 'agent';
     this.gitSubView = 'branches';
     this.selectedGitMainRoot = undefined;
+    this.selectedGitCheckoutRoot = undefined;
     this.commitGraphCache = undefined;
     this.commitGraphLoading = false;
     this.commitGraphSeq++;
+    this.workingTreeCache = undefined;
+    this.workingTreeLoading = false;
+    this.workingTreeSeq++;
     this.syncViewHeader();
     await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
     this.pushState();
@@ -421,14 +644,36 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     if (this.viewMode === 'git' && this.selectedGitMainRoot) {
       const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
       if (repo && repo.isGitRepo) {
+        const checkoutRoot = this.activeCheckoutRoot() ?? repo.mainRoot;
+        const checkoutProject = this.projects.findByRoot(checkoutRoot);
+        const isWorktreeCheckout = !samePath(checkoutRoot, repo.mainRoot);
+        const currentBranch = checkoutProject ? checkoutProject.branch : repo.currentBranch;
+        const detachedHead = checkoutProject ? checkoutProject.detachedHead : repo.detachedHead;
+        const diff = checkoutProject ? this.projects.diffFor(checkoutProject.id) : repo.diff;
+
         let commitGraph: GitTreeViewState | undefined;
         if (this.gitSubView === 'tree') {
           const cache =
             this.commitGraphCache &&
             samePath(this.commitGraphCache.mainRoot, repo.mainRoot) &&
+            samePath(this.commitGraphCache.checkoutRoot, checkoutRoot) &&
             this.commitGraphCache.scope === this.gitTreeScope
               ? this.commitGraphCache
               : undefined;
+          const wtCache =
+            this.workingTreeCache && samePath(this.workingTreeCache.checkoutRoot, checkoutRoot)
+              ? this.workingTreeCache
+              : undefined;
+          const workingTree: GitWorkingTreeState = {
+            checkoutRoot,
+            files: wtCache?.files ?? [],
+            stagedCount: wtCache?.stagedCount ?? 0,
+            stashes: wtCache?.stashes ?? [],
+            pushStatus: wtCache?.pushStatus ?? emptyPushStatus(currentBranch, !!detachedHead),
+            panel: { ...this.workingPanelPrefs },
+            loading: this.workingTreeLoading,
+            ...(wtCache?.error ? { error: wtCache.error } : {}),
+          };
           commitGraph = {
             scope: this.gitTreeScope,
             rows: cache?.rows ?? [],
@@ -436,16 +681,19 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             hasMore: cache?.hasMore ?? false,
             loading: this.commitGraphLoading,
             ...(cache?.error ? { error: cache.error } : {}),
+            workingTree,
           };
         }
         const gitProject: GitProjectView = {
-          id: repo.id,
+          id: checkoutProject?.id ?? repo.id,
           mainRoot: repo.mainRoot,
+          checkoutRoot,
+          ...(isWorktreeCheckout ? { isWorktreeCheckout: true } : {}),
           name: repo.name,
           isGitRepo: repo.isGitRepo,
-          currentBranch: repo.currentBranch,
-          detachedHead: repo.detachedHead,
-          diff: repo.diff,
+          currentBranch,
+          detachedHead,
+          diff,
           subView: this.gitSubView,
           localBranches: buildBranchTree(repo.local, repo.mainRoot, repo.currentBranch, `local:${repo.mainRoot}`),
           remoteBranches: buildBranchTree(repo.remote, repo.mainRoot, repo.currentBranch, `remote:${repo.mainRoot}`),
@@ -472,6 +720,25 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.view.badge = n ? { value: n, tooltip: `${n} agent${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you` } : undefined;
   }
 
+  private async runWorkingAction(fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Agent Composer: ${(err as Error).message}`);
+    }
+  }
+
+  private workingDeps() {
+    return {
+      projects: this.projects,
+      agents: this.agents,
+      refreshTree: () => this.refreshGitTree(),
+      onCommitSucceeded: (checkoutRoot: string) => {
+        void this.view?.webview.postMessage({ type: 'commitSucceeded', checkoutRoot });
+      },
+    };
+  }
+
   private async onMessage(msg: WebviewToExtensionMessage): Promise<void> {
     if (!msg || typeof msg.type !== 'string') return;
     switch (msg.type) {
@@ -494,7 +761,10 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.showOlderSessions(msg.projectId);
         break;
       case 'openGitTree':
-        await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: msg.mainRoot });
+        await vscode.commands.executeCommand('agentComposer.showGitView', {
+          mainRoot: msg.mainRoot,
+          ...(msg.checkoutRoot ? { root: msg.checkoutRoot } : {}),
+        });
         break;
       case 'showAgentView':
         await vscode.commands.executeCommand('agentComposer.showAgentView');
@@ -512,7 +782,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         await this.sendCommitDetails(msg.mainRoot, msg.hash);
         break;
       case 'openCommitFileDiff':
-        await openCommitFileDiffCommand(msg);
+        await this.runWorkingAction(() => openCommitFileDiffCommand(msg));
         break;
       case 'openCommitChanges':
         await vscode.commands.executeCommand('agentComposer.openCommitChanges', {
@@ -530,6 +800,51 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
           mainRoot: msg.mainRoot,
           hash: msg.hash,
         });
+        break;
+      case 'setWorkingPanelPrefs':
+        await this.setWorkingPanelPrefs({
+          ...(msg.position !== undefined ? { position: msg.position } : {}),
+          ...(msg.sizePct !== undefined ? { sizePct: msg.sizePct } : {}),
+          ...(msg.open !== undefined ? { open: msg.open } : {}),
+        });
+        break;
+      case 'stageFiles':
+        await this.runWorkingAction(() => stageFilesCommand(this.workingDeps(), msg.checkoutRoot, msg.paths));
+        break;
+      case 'unstageFiles':
+        await this.runWorkingAction(() => unstageFilesCommand(this.workingDeps(), msg.checkoutRoot, msg.paths));
+        break;
+      case 'stageAll':
+        await this.runWorkingAction(() => stageAllCommand(this.workingDeps(), msg.checkoutRoot));
+        break;
+      case 'unstageAll':
+        await this.runWorkingAction(() => unstageAllCommand(this.workingDeps(), msg.checkoutRoot));
+        break;
+      case 'openWorkingFileDiff':
+        await this.runWorkingAction(() => openWorkingFileDiffCommand(msg));
+        break;
+      case 'discardWorkingChanges':
+        await this.runWorkingAction(() =>
+          discardWorkingChangesCommand(this.workingDeps(), msg.checkoutRoot, msg.paths),
+        );
+        break;
+      case 'stashChanges':
+        await this.runWorkingAction(() => stashChangesCommand(this.workingDeps(), msg.checkoutRoot));
+        break;
+      case 'popStash':
+        await this.runWorkingAction(() => popStashCommand(this.workingDeps(), msg.checkoutRoot, msg.ref));
+        break;
+      case 'applyStash':
+        await this.runWorkingAction(() => applyStashCommand(this.workingDeps(), msg.checkoutRoot, msg.ref));
+        break;
+      case 'dropStash':
+        await this.runWorkingAction(() => dropStashCommand(this.workingDeps(), msg.checkoutRoot, msg.ref));
+        break;
+      case 'commitChanges':
+        await this.runWorkingAction(() => commitChangesCommand(this.workingDeps(), msg.checkoutRoot, msg.message));
+        break;
+      case 'pushBranch':
+        await this.runWorkingAction(() => pushCurrentBranchCommand(this.workingDeps(), msg.checkoutRoot));
         break;
       case 'openAgentOnBranch':
         await vscode.commands.executeCommand('agentComposer.openAgentOnBranch', {

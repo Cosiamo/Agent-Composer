@@ -1,8 +1,16 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { CommitGraphScope, CommitRefKind, DiffStats } from '../types';
-export type { CommitGraphScope, CommitRefKind };
+import type {
+  CommitGraphScope,
+  CommitRefKind,
+  DiffStats,
+  GitPushStatus,
+  GitStashEntry,
+  WorkingFileChange,
+  WorkingFileStatus,
+} from '../types';
+export type { CommitGraphScope, CommitRefKind, GitPushStatus, GitStashEntry, WorkingFileChange, WorkingFileStatus };
 import { samePath } from './paths';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -22,6 +30,24 @@ function gitRaw(cwd: string, args: string[], timeout?: number): Promise<string> 
         }
       },
     );
+  });
+}
+
+function gitWithInput(cwd: string, args: string[], input: string, timeout?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'git',
+      ['-C', cwd, ...args],
+      { maxBuffer: 32 * 1024 * 1024, timeout, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(Object.assign(new Error((stderr || err.message).trim()), { code: err.code }));
+        } else {
+          resolve(stdout);
+        }
+      },
+    );
+    child.stdin?.end(input, 'utf8');
   });
 }
 
@@ -878,12 +904,13 @@ function parseDecorations(raw: string, worktreeBranches: ReadonlySet<string>): C
  * returning up to `limit` commits and `hasMore` when additional history exists.
  */
 export async function listCommitLog(
-  mainRoot: string,
+  cwd: string,
   opts: { scope?: CommitGraphScope; limit?: number } = {},
 ): Promise<CommitLogPage> {
-  const info = await repoInfo(mainRoot);
-  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
-  if (!(await hasHeadCommit(info.mainRoot))) {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const targetRoot = info.toplevel;
+  if (!(await hasHeadCommit(targetRoot))) {
     return { commits: [], hasMore: false };
   }
 
@@ -892,13 +919,13 @@ export async function listCommitLog(
   const worktrees = await listWorktrees(info.mainRoot);
   const worktreeBranches = new Set<string>();
   for (const wt of worktrees) {
-    if (wt.branch && !samePath(wt.path, info.mainRoot)) {
+    if (wt.branch && !samePath(wt.path, targetRoot)) {
       worktreeBranches.add(wt.branch);
     }
   }
 
   const scopeArgs = scope === 'current' ? ['HEAD'] : ['--branches', '--remotes', '--tags', 'HEAD'];
-  const raw = await gitRaw(info.mainRoot, [
+  const raw = await gitRaw(targetRoot, [
     'log',
     '--topo-order',
     '--decorate=full',
@@ -1022,4 +1049,511 @@ export async function createBranchAtCommit(mainRoot: string, branchName: string,
     throw new Error(`Branch "${trimmed}" already exists.`);
   }
   await runGit(info.mainRoot, ['branch', '--', trimmed, cleanHash]);
+}
+
+const UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+const STASH_REF_RE = /^stash@\{\d+\}$/;
+
+function assertStashRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (!STASH_REF_RE.test(trimmed)) {
+    throw new Error(`Invalid stash reference "${ref}".`);
+  }
+  return trimmed;
+}
+
+function isPathInsideRoot(root: string, relPath: string): string | undefined {
+  if (!relPath) return undefined;
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(resolvedRoot, relPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+  const firstSegment = rel.split(path.sep)[0];
+  if (firstSegment.toLowerCase() === '.git') return undefined;
+  return resolvedTarget;
+}
+
+/** Parses `git status --porcelain=v1 -z -uall` into structured working-tree file entries. */
+export function parsePorcelainStatusZ(raw: string): WorkingFileChange[] {
+  const entries = raw.split('\0');
+  const files: WorkingFileChange[] = [];
+  for (let i = 0; i < entries.length; ) {
+    const entry = entries[i++];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const filePath = entry.slice(3);
+    if (!filePath) continue;
+    let oldPath: string | undefined;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      oldPath = entries[i++] || undefined;
+    }
+    if (x === '!' && y === '!') continue;
+
+    const xy = `${x}${y}`;
+    const conflicted = UNMERGED_CODES.has(xy);
+    const untracked = x === '?' && y === '?';
+    const staged = !untracked && !conflicted && x !== ' ' && x !== '?';
+    const unstaged = untracked || conflicted || (y !== ' ' && y !== '?');
+
+    let status: WorkingFileStatus;
+    if (conflicted) status = 'C';
+    else if (untracked) status = 'U';
+    else if (x === 'R' || y === 'R') status = 'R';
+    else if (x === 'D' || y === 'D') status = 'D';
+    else if (x === 'A' || y === 'A') status = 'A';
+    else status = 'M';
+
+    files.push({
+      path: filePath,
+      ...(oldPath ? { oldPath } : {}),
+      status,
+      indexStatus: x,
+      worktreeStatus: y,
+      staged,
+      unstaged,
+      untracked,
+      conflicted,
+    });
+  }
+  return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function mergePerFileStats(
+  a: Map<string, { added?: number; removed?: number }>,
+  b: Map<string, { added?: number; removed?: number }>,
+): Map<string, { added?: number; removed?: number }> {
+  const merged = new Map(a);
+  for (const [k, v] of b) {
+    const prev = merged.get(k);
+    if (!prev) {
+      merged.set(k, v);
+    } else {
+      merged.set(k, {
+        added: prev.added !== undefined || v.added !== undefined ? (prev.added ?? 0) + (v.added ?? 0) : undefined,
+        removed:
+          prev.removed !== undefined || v.removed !== undefined ? (prev.removed ?? 0) + (v.removed ?? 0) : undefined,
+      });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Lists all working-tree changes (staged, unstaged, partially staged, untracked, conflicted)
+ * along with per-file `+added/-removed` line counts.
+ */
+export async function listWorkingChanges(cwd: string): Promise<WorkingFileChange[]> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const root = info.toplevel;
+
+  const [statusRaw, hasHead] = await Promise.all([
+    gitRaw(root, ['status', '--porcelain=v1', '-z', '-uall']),
+    hasHeadCommit(root),
+  ]);
+  const files = parsePorcelainStatusZ(statusRaw);
+  if (files.length === 0) return [];
+
+  let stats: Map<string, { added?: number; removed?: number }>;
+  if (hasHead) {
+    stats = parsePerFileNumstatZ(await gitRaw(root, ['diff', 'HEAD', '--numstat', '-M', '-z']));
+  } else {
+    const [cachedRaw, unstagedRaw] = await Promise.all([
+      gitRaw(root, ['diff', '--cached', '--numstat', '-M', '-z']),
+      gitRaw(root, ['diff', '--numstat', '-M', '-z']),
+    ]);
+    stats = mergePerFileStats(parsePerFileNumstatZ(cachedRaw), parsePerFileNumstatZ(unstagedRaw));
+  }
+
+  return files.map((f) => {
+    if (f.untracked) {
+      const added = countUntrackedLines(path.join(root, f.path));
+      return added > 0 ? { ...f, added, removed: 0 } : f;
+    }
+    const s = stats.get(f.path);
+    return {
+      ...f,
+      ...(s?.added !== undefined ? { added: s.added } : {}),
+      ...(s?.removed !== undefined ? { removed: s.removed } : {}),
+    };
+  });
+}
+
+function normalizeGitPaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of paths) {
+    const p = raw.replace(/\\/g, '/').trim();
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Stages the specified paths (modifications, additions, deletions, and untracked files). */
+export async function stageFiles(cwd: string, paths: string[]): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const clean = normalizeGitPaths(paths);
+  if (clean.length === 0) return;
+  await runGit(info.toplevel, ['add', '-A', '--', ...clean]);
+}
+
+/** Unstages the specified paths without modifying the working tree. */
+export async function unstageFiles(cwd: string, paths: string[]): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const clean = normalizeGitPaths(paths);
+  if (clean.length === 0) return;
+  if (await hasHeadCommit(info.toplevel)) {
+    await runGit(info.toplevel, ['reset', '-q', 'HEAD', '--', ...clean]);
+  } else {
+    await runGit(info.toplevel, ['rm', '--cached', '--ignore-unmatch', '-r', '--', ...clean]);
+  }
+}
+
+/** Stages all modified, deleted, and untracked files in the checkout. */
+export async function stageAll(cwd: string): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  await runGit(info.toplevel, ['add', '-A']);
+}
+
+/** Unstages all currently staged files without modifying the working tree. */
+export async function unstageAll(cwd: string): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  if (await hasHeadCommit(info.toplevel)) {
+    await runGit(info.toplevel, ['reset', '-q', 'HEAD']);
+  } else {
+    await runGit(info.toplevel, ['read-tree', '--empty']);
+  }
+}
+
+async function fileExistsInHead(root: string, relPath: string): Promise<boolean> {
+  try {
+    await gitRaw(root, ['cat-file', '-e', `HEAD:${relPath.replace(/\\/g, '/')}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Discards uncommitted working-tree and index changes (either for `targetPaths` or for the entire checkout
+ * when `targetPaths` is omitted). Permanently removes untracked/newly-added files included in the selection.
+ */
+export async function discardWorkingChanges(cwd: string, targetPaths?: string[]): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const root = info.toplevel;
+  const hasHead = await hasHeadCommit(root);
+  const changes = await listWorkingChanges(root);
+  if (changes.length === 0) return;
+
+  if (!targetPaths) {
+    if (hasHead) {
+      await runGit(root, ['reset', '--hard', 'HEAD']);
+      await runGit(root, ['clean', '-fd']);
+    } else {
+      await runGit(root, ['read-tree', '--empty']);
+      for (const f of changes) {
+        const abs = isPathInsideRoot(root, f.path);
+        if (abs && fs.existsSync(abs)) {
+          fs.rmSync(abs, { recursive: true, force: true });
+        }
+      }
+    }
+    return;
+  }
+
+  const wanted = new Set(normalizeGitPaths(targetPaths));
+  const selected = changes.filter((f) => wanted.has(f.path));
+  if (selected.length === 0) return;
+
+  const toDeleteDisk: string[] = [];
+  const toRemoveIndex: string[] = [];
+  const toRestoreFromHead: string[] = [];
+  const toUnstageBeforeRestore: string[] = [];
+
+  for (const f of selected) {
+    if (f.untracked) {
+      toDeleteDisk.push(f.path);
+      continue;
+    }
+    if (!hasHead) {
+      toRemoveIndex.push(f.path);
+      toDeleteDisk.push(f.path);
+      continue;
+    }
+    if (f.indexStatus === 'R' && f.oldPath) {
+      toUnstageBeforeRestore.push(f.oldPath, f.path);
+      toRestoreFromHead.push(f.oldPath);
+      if (await fileExistsInHead(root, f.path)) {
+        toRestoreFromHead.push(f.path);
+      } else {
+        toDeleteDisk.push(f.path);
+      }
+      continue;
+    }
+    if (f.indexStatus === 'A' || !(await fileExistsInHead(root, f.path))) {
+      toRemoveIndex.push(f.path);
+      toDeleteDisk.push(f.path);
+      continue;
+    }
+    toRestoreFromHead.push(f.path);
+  }
+
+  const uniqueUnstage = normalizeGitPaths(toUnstageBeforeRestore);
+  if (uniqueUnstage.length > 0) {
+    await runGit(root, ['reset', '-q', 'HEAD', '--', ...uniqueUnstage]);
+  }
+  const uniqueRemoveIndex = normalizeGitPaths(toRemoveIndex);
+  if (uniqueRemoveIndex.length > 0) {
+    await runGit(root, ['rm', '--cached', '--force', '--ignore-unmatch', '-r', '--', ...uniqueRemoveIndex]);
+  }
+  const uniqueRestore = normalizeGitPaths(toRestoreFromHead);
+  if (uniqueRestore.length > 0) {
+    await runGit(root, ['checkout', 'HEAD', '--', ...uniqueRestore]);
+  }
+  for (const rel of normalizeGitPaths(toDeleteDisk)) {
+    const abs = isPathInsideRoot(root, rel);
+    if (abs && fs.existsSync(abs)) {
+      fs.rmSync(abs, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Lists all saved git stashes in newest-first order. */
+export async function listStashes(cwd: string): Promise<GitStashEntry[]> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  let raw: string;
+  try {
+    raw = await gitRaw(info.toplevel, ['stash', 'list', '--format=%gd%x00%gs%x00%ct']);
+  } catch {
+    return [];
+  }
+  const entries: GitStashEntry[] = [];
+  for (const line of raw.split(/\r?\n/).filter(Boolean)) {
+    const [ref, message, tsRaw] = line.split('\0');
+    if (!ref || !STASH_REF_RE.test(ref)) continue;
+    const idxMatch = /\{(\d+)\}/.exec(ref);
+    entries.push({
+      ref,
+      index: idxMatch ? Number.parseInt(idxMatch[1], 10) : entries.length,
+      message: message ?? ref,
+      timestamp: Number.parseInt(tsRaw ?? '0', 10) || 0,
+    });
+  }
+  return entries;
+}
+
+/** Stashes all uncommitted working changes (including untracked files) with an optional message. */
+export async function stashChanges(cwd: string, message?: string): Promise<boolean> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const root = info.toplevel;
+  if (!(await hasHeadCommit(root))) {
+    throw new Error('Cannot stash changes before the first commit.');
+  }
+  if (!(await isDirty(root))) return false;
+  const trimmed = message?.trim();
+  const args = ['stash', 'push', '--include-untracked', ...(trimmed ? ['-m', trimmed] : [])];
+  await runGit(root, args);
+  return true;
+}
+
+/** Applies a saved stash without removing it from the stash list. */
+export async function applyStash(cwd: string, ref: string): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  await runGit(info.toplevel, ['stash', 'apply', assertStashRef(ref)]);
+}
+
+/** Applies a saved stash and removes it from the stash list when it applies cleanly. */
+export async function popStash(cwd: string, ref: string): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  await runGit(info.toplevel, ['stash', 'pop', assertStashRef(ref)]);
+}
+
+/** Deletes a saved stash entry from the stash list. */
+export async function dropStash(cwd: string, ref: string): Promise<void> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  await runGit(info.toplevel, ['stash', 'drop', assertStashRef(ref)]);
+}
+
+/** Creates a commit with currently staged changes and the provided commit message. */
+export async function commitChanges(cwd: string, message: string): Promise<{ hash: string; shortHash: string }> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const trimmed = message.trim();
+  if (!trimmed) {
+    throw new Error('Enter a commit message.');
+  }
+  const root = info.toplevel;
+  await gitWithInput(root, ['commit', '-F', '-'], `${trimmed}\n`);
+  const [hash, shortHash] = await Promise.all([
+    runGit(root, ['rev-parse', 'HEAD']),
+    runGit(root, ['rev-parse', '--short', 'HEAD']),
+  ]);
+  return { hash, shortHash };
+}
+
+function matchRemoteFromUpstream(upstreamRef: string, remotes: string[]): string | undefined {
+  const sorted = [...remotes].sort((a, b) => b.length - a.length);
+  for (const r of sorted) {
+    if (upstreamRef.startsWith(`${r}/`)) return r;
+  }
+  const slash = upstreamRef.indexOf('/');
+  return slash > 0 ? upstreamRef.slice(0, slash) : undefined;
+}
+
+async function leftRightCount(cwd: string, leftRef: string, rightRef: string): Promise<{ left: number; right: number }> {
+  try {
+    const out = (await runGit(cwd, ['rev-list', '--left-right', '--count', `${leftRef}...${rightRef}`])).trim();
+    const [l, r] = out.split(/\s+/);
+    const left = Number.parseInt(l ?? '0', 10);
+    const right = Number.parseInt(r ?? '0', 10);
+    return {
+      left: Number.isFinite(left) && left > 0 ? left : 0,
+      right: Number.isFinite(right) && right > 0 ? right : 0,
+    };
+  } catch {
+    return { left: 0, right: 0 };
+  }
+}
+
+/**
+ * Computes ahead/behind commit counts and push/publish readiness for the checkout's current branch.
+ * - When an upstream is configured, `aheadCount` counts commits in `@{upstream}..HEAD`.
+ * - When no upstream is configured yet (new branch), counts commits ahead of matching remote branch
+ *   or commits on `HEAD` not yet present on any remote (`HEAD --not --remotes`).
+ */
+export async function getPushStatus(cwd: string): Promise<GitPushStatus> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const root = info.toplevel;
+  const [hasHead, remotes] = await Promise.all([hasHeadCommit(root), listRemotes(root)]);
+  const branch = info.branch;
+  const detachedHead = !branch;
+
+  if (detachedHead || !hasHead) {
+    return {
+      branch,
+      detachedHead,
+      hasHeadCommit: hasHead,
+      aheadCount: 0,
+      behindCount: 0,
+      canPush: false,
+      needsPublish: false,
+      remotes,
+    };
+  }
+
+  let upstreamRef: string | undefined;
+  try {
+    upstreamRef = (await runGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])) || undefined;
+  } catch {
+    upstreamRef = undefined;
+  }
+
+  if (upstreamRef) {
+    const { left: behindCount, right: aheadCount } = await leftRightCount(root, '@{upstream}', 'HEAD');
+    const remoteName = matchRemoteFromUpstream(upstreamRef, remotes);
+    return {
+      branch,
+      detachedHead: false,
+      hasHeadCommit: true,
+      upstreamRef,
+      remoteName,
+      aheadCount,
+      behindCount,
+      canPush: true,
+      needsPublish: false,
+      remotes,
+    };
+  }
+
+  if (remotes.length === 0) {
+    return {
+      branch,
+      detachedHead: false,
+      hasHeadCommit: true,
+      aheadCount: 0,
+      behindCount: 0,
+      canPush: false,
+      needsPublish: false,
+      remotes,
+    };
+  }
+
+  const remoteName = remotes.includes('origin') ? 'origin' : [...remotes].sort()[0];
+  const candidateRemoteRef = `refs/remotes/${remoteName}/${branch}`;
+  let aheadCount = 0;
+  let behindCount = 0;
+  if (await refExists(root, candidateRemoteRef)) {
+    const counts = await leftRightCount(root, candidateRemoteRef, 'HEAD');
+    behindCount = counts.left;
+    aheadCount = counts.right;
+  } else {
+    try {
+      const out = await runGit(root, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+      const n = Number.parseInt(out.trim(), 10);
+      aheadCount = Number.isFinite(n) && n > 0 ? n : 0;
+    } catch {
+      aheadCount = 0;
+    }
+  }
+
+  return {
+    branch,
+    detachedHead: false,
+    hasHeadCommit: true,
+    remoteName,
+    aheadCount,
+    behindCount,
+    canPush: true,
+    needsPublish: true,
+    remotes,
+  };
+}
+
+export interface PushBranchResult {
+  branch: string;
+  remoteName: string;
+  published: boolean;
+}
+
+/** Pushes the current branch to its upstream (or publishes it with `-u` when no upstream is set yet). */
+export async function pushCurrentBranch(cwd: string, opts?: { remoteName?: string }): Promise<PushBranchResult> {
+  const info = await repoInfo(cwd);
+  if (!info) throw new Error(`${cwd} is not a Git repository.`);
+  const root = info.toplevel;
+  const status = await getPushStatus(root);
+  if (status.detachedHead || !status.branch) {
+    throw new Error('Cannot push from a detached HEAD. Check out a branch first.');
+  }
+  if (!status.hasHeadCommit) {
+    throw new Error('Cannot push before making at least one commit.');
+  }
+  if (status.remotes.length === 0) {
+    throw new Error('No remote repository is configured.');
+  }
+
+  if (!status.needsPublish && status.upstreamRef) {
+    await runGit(root, ['push']);
+    return { branch: status.branch, remoteName: status.remoteName ?? status.remotes[0], published: false };
+  }
+
+  const targetRemote = opts?.remoteName ?? status.remoteName ?? status.remotes[0];
+  if (!targetRemote || targetRemote.startsWith('-') || !status.remotes.includes(targetRemote)) {
+    throw new Error(`Remote "${targetRemote}" is not configured for this repository.`);
+  }
+  await runGit(root, ['push', '-u', targetRemote, 'HEAD']);
+  return { branch: status.branch, remoteName: targetRemote, published: true };
 }
