@@ -12,10 +12,12 @@ import {
   defaultBranch,
   defaultWorktreePath,
   detachWorktree,
+  fetchRemotes,
   isDirty,
   listAllBranches,
   listBranches,
   listWorktrees,
+  pullRemoteBranch,
   removeWorktreeRobust,
   repoInfo,
   showFile,
@@ -176,4 +178,272 @@ test('branchSlug and defaultWorktreePath sanitize slashes and support override f
   assert.equal(branchSlug('feature/my change'), 'feature-my-change');
   assert.equal(defaultWorktreePath('/work/app', 'feature/x'), path.join('/work', 'app.worktrees', 'feature-x'));
   assert.equal(defaultWorktreePath('/work/app', 'feature/x', '/wt'), path.join('/wt', 'app', 'feature-x'));
+});
+
+test('pullRemoteBranch fetches then pulls across new tracking, checked-out, worktree, non-checked-out, ahead, and diverged branches', async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-pull-')));
+  const bare = path.join(dir, 'origin.git');
+  const pusher = path.join(dir, 'pusher');
+  const local = path.join(dir, 'local');
+
+  try {
+    fs.mkdirSync(bare, { recursive: true });
+    git(bare, 'init', '--bare', '-b', 'master');
+
+    // Seed initial commit on bare origin via pusher
+    fs.mkdirSync(pusher, { recursive: true });
+    git(pusher, 'init', '-b', 'master');
+    git(pusher, 'config', 'user.email', 'test@example.com');
+    git(pusher, 'config', 'user.name', 'Test');
+    git(pusher, 'config', 'commit.gpgsign', 'false');
+    git(pusher, 'remote', 'add', 'origin', bare);
+    fs.writeFileSync(path.join(pusher, 'app.txt'), 'v1\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'init');
+    git(pusher, 'push', '-u', 'origin', 'master');
+
+    // Clone into local
+    execFileSync('git', ['clone', bare, local], { encoding: 'utf8' });
+    git(local, 'config', 'user.email', 'test@example.com');
+    git(local, 'config', 'user.name', 'Test');
+    git(local, 'config', 'commit.gpgsign', 'false');
+
+    // Pusher creates feature/remote-sync and pushes v1, local fetches so it sees the remote branch
+    git(pusher, 'checkout', '-b', 'feature/remote-sync');
+    fs.writeFileSync(path.join(pusher, 'sync.txt'), 'sync-1\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'sync 1');
+    git(pusher, 'push', '-u', 'origin', 'feature/remote-sync');
+    git(local, 'fetch', 'origin');
+
+    // Pusher pushes sync-2 before local pulls — pullRemoteBranch must fetch FIRST!
+    fs.writeFileSync(path.join(pusher, 'sync.txt'), 'sync-2\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'sync 2');
+    git(pusher, 'push', 'origin', 'feature/remote-sync');
+    const sync2Sha = git(pusher, 'rev-parse', 'HEAD');
+
+    // 1. Remote-only branch: fetches sync-2 and creates local tracking branch without switching HEAD
+    const created = await pullRemoteBranch(local, {
+      branch: 'feature/remote-sync',
+      remoteRef: 'origin/feature/remote-sync',
+      remoteName: 'origin',
+    });
+    assert.equal(created.status, 'created');
+    assert.equal(await currentBranch(local), 'master');
+    assert.equal(git(local, 'rev-parse', 'refs/heads/feature/remote-sync'), sync2Sha);
+
+    // 2. Checked-out main branch: fetches and pulls new commit into working tree
+    git(pusher, 'checkout', 'master');
+    fs.writeFileSync(path.join(pusher, 'app.txt'), 'v2\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'master v2');
+    git(pusher, 'push', 'origin', 'master');
+    const masterV2Sha = git(pusher, 'rev-parse', 'HEAD');
+
+    const pulledMain = await pullRemoteBranch(local, {
+      branch: 'master',
+      remoteRef: 'origin/master',
+    });
+    assert.equal(pulledMain.status, 'pulled');
+    assert.equal(git(local, 'rev-parse', 'HEAD'), masterV2Sha);
+    assert.equal(fs.readFileSync(path.join(local, 'app.txt'), 'utf8').trim(), 'v2');
+
+    const upToDate = await pullRemoteBranch(local, {
+      branch: 'master',
+      remoteRef: 'origin/master',
+    });
+    assert.equal(upToDate.status, 'up-to-date');
+
+    // 3. Existing non-checked-out local branch: fetches and fast-forwards without switching HEAD
+    git(pusher, 'checkout', 'feature/remote-sync');
+    fs.writeFileSync(path.join(pusher, 'sync.txt'), 'sync-3\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'sync 3');
+    git(pusher, 'push', 'origin', 'feature/remote-sync');
+    const sync3Sha = git(pusher, 'rev-parse', 'HEAD');
+
+    const ffUnchecked = await pullRemoteBranch(local, {
+      branch: 'feature/remote-sync',
+      remoteRef: 'origin/feature/remote-sync',
+    });
+    assert.equal(ffUnchecked.status, 'pulled');
+    assert.equal(await currentBranch(local), 'master');
+    assert.equal(git(local, 'rev-parse', 'refs/heads/feature/remote-sync'), sync3Sha);
+
+    // 4. Branch checked out in a linked worktree: pulls into that worktree folder
+    const wtPath = defaultWorktreePath(local, 'feature/remote-sync');
+    await addWorktree(local, { branch: 'feature/remote-sync', path: wtPath });
+    fs.writeFileSync(path.join(pusher, 'sync.txt'), 'sync-4\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'sync 4');
+    git(pusher, 'push', 'origin', 'feature/remote-sync');
+    const sync4Sha = git(pusher, 'rev-parse', 'HEAD');
+
+    const pulledWt = await pullRemoteBranch(local, {
+      branch: 'feature/remote-sync',
+      remoteRef: 'origin/feature/remote-sync',
+    });
+    assert.equal(pulledWt.status, 'pulled');
+    assert.equal(git(wtPath, 'rev-parse', 'HEAD'), sync4Sha);
+    assert.equal(fs.readFileSync(path.join(wtPath, 'sync.txt'), 'utf8').trim(), 'sync-4');
+
+    // 5. Ahead and diverged non-checked-out branch are handled safely
+    await removeWorktreeRobust(local, wtPath, false);
+    git(local, 'checkout', 'feature/remote-sync');
+    fs.writeFileSync(path.join(local, 'local-only.txt'), 'mine\n');
+    git(local, 'add', '.');
+    git(local, 'commit', '-m', 'local ahead');
+    git(local, 'checkout', 'master');
+
+    const ahead = await pullRemoteBranch(local, {
+      branch: 'feature/remote-sync',
+      remoteRef: 'origin/feature/remote-sync',
+    });
+    assert.equal(ahead.status, 'ahead');
+
+    fs.writeFileSync(path.join(pusher, 'sync.txt'), 'sync-5\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'sync 5 diverged');
+    git(pusher, 'push', 'origin', 'feature/remote-sync');
+
+    await assert.rejects(
+      () =>
+        pullRemoteBranch(local, {
+          branch: 'feature/remote-sync',
+          remoteRef: 'origin/feature/remote-sync',
+        }),
+      /diverged/i,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('fetchRemotes updates remote refs and listAllBranches computes behindCount for out-of-sync matching branches', async () => {
+  const { dir: soloDir, repo: soloRepo } = makeRepo();
+  try {
+    // Repo with no configured remotes returns empty list without failing
+    assert.deepEqual(await fetchRemotes(soloRepo), { remotes: [] });
+  } finally {
+    fs.rmSync(soloDir, { recursive: true, force: true });
+  }
+
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-fetch-')));
+  const bare = path.join(dir, 'origin.git');
+  const pusher = path.join(dir, 'pusher');
+  const local = path.join(dir, 'local');
+
+  try {
+    fs.mkdirSync(bare, { recursive: true });
+    git(bare, 'init', '--bare', '-b', 'master');
+
+    fs.mkdirSync(pusher, { recursive: true });
+    git(pusher, 'init', '-b', 'master');
+    git(pusher, 'config', 'user.email', 'test@example.com');
+    git(pusher, 'config', 'user.name', 'Test');
+    git(pusher, 'config', 'commit.gpgsign', 'false');
+    git(pusher, 'remote', 'add', 'origin', bare);
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v1\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'init');
+    git(pusher, 'push', '-u', 'origin', 'master');
+
+    execFileSync('git', ['clone', bare, local], { encoding: 'utf8' });
+    git(local, 'config', 'user.email', 'test@example.com');
+    git(local, 'config', 'user.name', 'Test');
+    git(local, 'config', 'commit.gpgsign', 'false');
+
+    // Initially in sync: behindCount is omitted
+    let branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Pusher pushes 2 commits on master and creates a remote-only branch
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v2\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'master 2');
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v3\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'master 3');
+    git(pusher, 'push', 'origin', 'master');
+
+    git(pusher, 'checkout', '-b', 'feature/remote-only');
+    fs.writeFileSync(path.join(pusher, 'r.txt'), 'only remote\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'remote only');
+    git(pusher, 'push', 'origin', 'feature/remote-only');
+
+    // Before fetch, local still reports in sync
+    branches = await listAllBranches(local);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // fetchRemotes fetches all remotes and exposes behindCount = 2 on matching local & remote branches
+    const fetchedAll = await fetchRemotes(local);
+    assert.deepEqual(fetchedAll, { remotes: ['origin'] });
+
+    branches = await listAllBranches(local);
+    const localMaster = branches.local.find((b) => b.name === 'master');
+    assert.equal(localMaster?.behindCount, 2);
+    assert.equal(localMaster?.behindRemoteRef, 'origin/master');
+    assert.equal(localMaster?.behindRemoteName, 'origin');
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 2);
+    assert.equal(
+      branches.remote.find((b) => b.remoteRef === 'origin/feature/remote-only')?.behindCount,
+      undefined,
+      'Remote-only branch without a matching local branch has no behindCount',
+    );
+
+    // Local branch tracking a differently-named remote upstream reports its upstream ref and pulls cleanly
+    git(local, 'branch', '--track', 'local-alias', 'origin/master');
+    git(local, 'update-ref', 'refs/heads/local-alias', git(local, 'rev-parse', 'refs/heads/master'));
+    branches = await listAllBranches(local);
+    const alias = branches.local.find((b) => b.name === 'local-alias');
+    assert.equal(alias?.behindCount, 2);
+    assert.equal(alias?.behindRemoteRef, 'origin/master');
+    assert.equal(alias?.behindRemoteName, 'origin');
+    const pulledAlias = await pullRemoteBranch(local, {
+      branch: 'local-alias',
+      remoteRef: alias!.behindRemoteRef!,
+      remoteName: alias!.behindRemoteName,
+    });
+    assert.equal(pulledAlias.status, 'pulled');
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'local-alias')?.behindCount, undefined);
+    git(local, 'branch', '-D', 'local-alias');
+
+    // Single-remote fetch succeeds and unknown remote rejects cleanly
+    assert.deepEqual(await fetchRemotes(local, 'origin'), { remotes: ['origin'] });
+    await assert.rejects(() => fetchRemotes(local, 'missing-remote'), /not configured/i);
+
+    // Pull clears behindCount back to undefined
+    await pullRemoteBranch(local, { branch: 'master', remoteRef: 'origin/master' });
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Local strictly ahead of remote has behindCount = undefined
+    fs.writeFileSync(path.join(local, 'local-only.txt'), 'ahead\n');
+    git(local, 'add', '.');
+    git(local, 'commit', '-m', 'local ahead');
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Diverged branch (1 ahead locally, 3 behind remote) reports behindCount = 3
+    git(pusher, 'checkout', 'master');
+    for (let i = 4; i <= 6; i++) {
+      fs.writeFileSync(path.join(pusher, 'a.txt'), `v${i}\n`);
+      git(pusher, 'add', '.');
+      git(pusher, 'commit', '-m', `master ${i}`);
+    }
+    git(pusher, 'push', 'origin', 'master');
+    await fetchRemotes(local, 'origin');
+
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, 3);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 });

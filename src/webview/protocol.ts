@@ -55,11 +55,18 @@ export interface GitBranchLeafView {
   fullName: string;
   remote: boolean;
   remoteRef?: string;
+  remoteName?: string;
   /** True when checked out in the repository's main folder. */
   isCurrent: boolean;
   /** True when checked out in a linked git worktree. */
   checkedOutInWorktree: boolean;
   checkedOutAt?: string;
+  /** Number of commits on the matching remote branch that need to be pulled into the local branch. */
+  behindCount?: number;
+  /** For behind local branches: the matched remote ref to pull from (e.g. `origin/feature/x`). */
+  behindRemoteRef?: string;
+  /** For behind local branches: the matched remote name (e.g. `origin`). */
+  behindRemoteName?: string;
 }
 
 export type GitBranchTreeNode = GitBranchFolderView | GitBranchLeafView;
@@ -81,7 +88,8 @@ export interface GitProjectView {
 export interface SidebarState {
   mode: ViewMode;
   agentProjects: AgentProjectView[];
-  gitProjects: GitProjectView[];
+  /** Selected repository's branches when `mode === 'git'`. */
+  gitProject?: GitProjectView;
 }
 
 export type ExtensionToWebviewMessage = { type: 'state'; state: SidebarState };
@@ -93,5 +101,8 @@ export type WebviewToExtensionMessage =
   | { type: 'openDiff'; projectId: string }
   | { type: 'activateAgent'; agentId: string }
   | { type: 'showOlderSessions'; projectId: string }
+  | { type: 'openGitTree'; mainRoot: string }
+  | { type: 'showAgentView' }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
-  | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string };
+  | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
+  | { type: 'pullRemoteBranch'; mainRoot: string; branch: string; remoteRef: string; remoteName?: string };

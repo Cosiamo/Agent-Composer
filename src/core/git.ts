@@ -99,29 +99,83 @@ export interface BranchInfo {
   remoteName?: string;
   /** Folder where this local branch is checked out (main checkout or a worktree). */
   checkedOutAt?: string;
+  /** Number of commits on the matching remote branch that need to be pulled into the local branch (> 0 when behind). */
+  behindCount?: number;
+  /** For behind local branches: the matched remote ref to pull from (e.g. `origin/feature/x`). */
+  behindRemoteRef?: string;
+  /** For behind local branches: the matched remote name (e.g. `origin`). */
+  behindRemoteName?: string;
+}
+
+const REV_LIST_CONCURRENCY = 8;
+
+async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < tasks.length) {
+      const idx = next++;
+      results[idx] = await tasks[idx]();
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+async function revListCount(repo: string, fromSha: string, toSha: string): Promise<number> {
+  if (!fromSha || !toSha || fromSha === toSha) return 0;
+  try {
+    const out = await runGit(repo, ['rev-list', '--count', `${fromSha}..${toSha}`]);
+    const n = Number.parseInt(out.trim(), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
- * Lists ALL local branches (`refs/heads/*`) and ALL remote branches (`refs/remotes/*`, skipping `HEAD` aliases).
+ * Lists ALL local branches (`refs/heads/*`) and ALL remote branches (`refs/remotes/*`, skipping `HEAD` aliases),
+ * along with `behindCount` whenever a local branch is behind its matching remote branch.
  * Unlike `listBranches`, remote branches are NOT filtered out when a same-named local branch exists.
  */
 export async function listAllBranches(repo: string): Promise<{ local: BranchInfo[]; remote: BranchInfo[] }> {
   const out = await runGit(repo, [
     'for-each-ref',
-    '--format=%(refname)%00%(worktreepath)',
+    '--format=%(refname)%00%(objectname)%00%(upstream)%00%(worktreepath)',
     'refs/heads',
     'refs/remotes',
   ]);
-  const local: BranchInfo[] = [];
-  const remote: BranchInfo[] = [];
+
+  interface LocalEntry {
+    info: BranchInfo;
+    sha: string;
+    upstream?: string;
+  }
+  interface RemoteEntry {
+    info: BranchInfo;
+    fullRef: string;
+    sha: string;
+  }
+
+  const localEntries: LocalEntry[] = [];
+  const remoteEntries: RemoteEntry[] = [];
+  const localByName = new Map<string, LocalEntry>();
+  const remoteByFullRef = new Map<string, RemoteEntry>();
+  const remotesByBranchName = new Map<string, RemoteEntry[]>();
+
   for (const line of out.split(/\r?\n/).filter(Boolean)) {
-    const [ref, worktreePath] = line.split('\0');
+    const [ref, sha, upstream, worktreePath] = line.split('\0');
     if (ref.startsWith('refs/heads/')) {
-      local.push({
-        name: ref.slice('refs/heads/'.length),
+      const name = ref.slice('refs/heads/'.length);
+      const info: BranchInfo = {
+        name,
         remote: false,
         checkedOutAt: worktreePath ? path.resolve(worktreePath) : undefined,
-      });
+      };
+      const entry: LocalEntry = { info, sha: sha ?? '', upstream: upstream || undefined };
+      localEntries.push(entry);
+      localByName.set(name, entry);
     } else if (ref.startsWith('refs/remotes/')) {
       const short = ref.slice('refs/remotes/'.length); // e.g. origin/feature/x
       const slash = short.indexOf('/');
@@ -129,10 +183,83 @@ export async function listAllBranches(repo: string): Promise<{ local: BranchInfo
       const remoteName = short.slice(0, slash);
       const name = short.slice(slash + 1);
       if (!name || name === 'HEAD') continue;
-      remote.push({ name, remote: true, remoteRef: short, remoteName });
+      const info: BranchInfo = { name, remote: true, remoteRef: short, remoteName };
+      const entry: RemoteEntry = { info, fullRef: ref, sha: sha ?? '' };
+      remoteEntries.push(entry);
+      remoteByFullRef.set(ref, entry);
+      const list = remotesByBranchName.get(name);
+      if (list) list.push(entry);
+      else remotesByBranchName.set(name, [entry]);
     }
   }
-  return { local, remote };
+
+  const pendingPairs: Array<{ key: string; fromSha: string; toSha: string; apply: (n: number) => void }> = [];
+
+  for (const r of remoteEntries) {
+    const matchingLocal = localByName.get(r.info.name);
+    if (!matchingLocal || !matchingLocal.sha || !r.sha || matchingLocal.sha === r.sha) continue;
+    pendingPairs.push({
+      key: `${matchingLocal.sha}..${r.sha}`,
+      fromSha: matchingLocal.sha,
+      toSha: r.sha,
+      apply: (n) => {
+        if (n > 0) r.info.behindCount = n;
+      },
+    });
+  }
+
+  for (const l of localEntries) {
+    if (!l.sha) continue;
+    let matchedRemote: RemoteEntry | undefined;
+    if (l.upstream) {
+      matchedRemote = remoteByFullRef.get(l.upstream);
+    }
+    if (!matchedRemote) {
+      const candidates = remotesByBranchName.get(l.info.name);
+      if (candidates && candidates.length > 0) {
+        matchedRemote =
+          candidates.find((c) => c.info.remoteName === 'origin') ??
+          [...candidates].sort((a, b) => (a.info.remoteName ?? '').localeCompare(b.info.remoteName ?? ''))[0];
+      }
+    }
+    if (!matchedRemote || !matchedRemote.sha || l.sha === matchedRemote.sha) continue;
+    const remoteRef = matchedRemote.info.remoteRef;
+    const remoteName = matchedRemote.info.remoteName;
+    pendingPairs.push({
+      key: `${l.sha}..${matchedRemote.sha}`,
+      fromSha: l.sha,
+      toSha: matchedRemote.sha,
+      apply: (n) => {
+        if (n > 0) {
+          l.info.behindCount = n;
+          l.info.behindRemoteRef = remoteRef;
+          l.info.behindRemoteName = remoteName;
+        }
+      },
+    });
+  }
+
+  if (pendingPairs.length > 0) {
+    const uniquePairs = new Map<string, { fromSha: string; toSha: string }>();
+    for (const p of pendingPairs) {
+      if (!uniquePairs.has(p.key)) uniquePairs.set(p.key, { fromSha: p.fromSha, toSha: p.toSha });
+    }
+    const counts = new Map<string, number>();
+    await runWithConcurrency(
+      [...uniquePairs.entries()].map(([key, { fromSha, toSha }]) => async () => {
+        counts.set(key, await revListCount(repo, fromSha, toSha));
+      }),
+      REV_LIST_CONCURRENCY,
+    );
+    for (const p of pendingPairs) {
+      p.apply(counts.get(p.key) ?? 0);
+    }
+  }
+
+  return {
+    local: localEntries.map((e) => e.info),
+    remote: remoteEntries.map((e) => e.info),
+  };
 }
 
 /** Local branches followed by remote-only branches (deduplicated by branch name), suitable for quick pickers. */
@@ -213,6 +340,172 @@ export async function checkoutBranchFolder(mainRoot: string, branch: string, rem
   }
   await switchBranch(mainRoot, { branch, remoteRef });
   return mainRoot;
+}
+
+export interface FetchRemotesResult {
+  remotes: string[];
+}
+
+export async function listRemotes(repo: string): Promise<string[]> {
+  const out = await runGit(repo, ['remote']);
+  return out
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Fetches updates from a single remote (when `remoteName` is provided) or all configured remotes.
+ * Returns the list of remotes that were fetched (empty when the repository has no remotes).
+ */
+export async function fetchRemotes(mainRoot: string, remoteName?: string): Promise<FetchRemotesResult> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+
+  if (remoteName !== undefined) {
+    if (!remoteName || remoteName.startsWith('-')) {
+      throw new Error(`Invalid remote name "${remoteName}".`);
+    }
+    const configured = await listRemotes(info.mainRoot);
+    if (!configured.includes(remoteName)) {
+      throw new Error(`Remote "${remoteName}" is not configured for this repository.`);
+    }
+    await runGit(info.mainRoot, ['fetch', remoteName]);
+    return { remotes: [remoteName] };
+  }
+
+  const configured = await listRemotes(info.mainRoot);
+  if (configured.length === 0) {
+    return { remotes: [] };
+  }
+  await runGit(info.mainRoot, ['fetch', '--all']);
+  return { remotes: configured };
+}
+
+export interface PullRemoteBranchOptions {
+  /** Local branch name without the remote prefix (e.g. `feature/x`). */
+  branch: string;
+  /** Full remote-tracking ref (e.g. `origin/feature/x`). */
+  remoteRef: string;
+  /** Remote name (e.g. `origin`). Derived from `remoteRef` when omitted. */
+  remoteName?: string;
+}
+
+export interface PullRemoteBranchResult {
+  branch: string;
+  remoteRef: string;
+  status: 'created' | 'pulled' | 'up-to-date' | 'ahead';
+}
+
+function resolveRemoteName(remoteRef: string, branch: string, remoteName?: string): string {
+  const candidate =
+    remoteName ||
+    (remoteRef.endsWith(`/${branch}`) && remoteRef.length > branch.length + 1
+      ? remoteRef.slice(0, remoteRef.length - branch.length - 1)
+      : remoteRef.indexOf('/') > 0
+        ? remoteRef.slice(0, remoteRef.indexOf('/'))
+        : '');
+  if (!candidate || candidate.startsWith('-')) {
+    throw new Error(`Invalid remote branch reference "${remoteRef}".`);
+  }
+  return candidate;
+}
+
+async function isAncestor(repo: string, ancestorRef: string, descendantRef: string): Promise<boolean> {
+  try {
+    await gitRaw(repo, ['merge-base', '--is-ancestor', ancestorRef, descendantRef]);
+    return true;
+  } catch (err: any) {
+    if (err.code === 1) return false;
+    throw err;
+  }
+}
+
+/**
+ * Fetches from the remote, then pulls `opts.remoteRef` into local `opts.branch`:
+ * - If `opts.branch` does not exist locally yet, creates a local tracking branch at the fetched remote tip.
+ * - If `opts.branch` is checked out (main repo or a linked worktree), runs `git pull` in that checkout.
+ * - If `opts.branch` exists locally and is not checked out, fast-forwards it without changing HEAD.
+ */
+export async function pullRemoteBranch(
+  mainRoot: string,
+  opts: PullRemoteBranchOptions,
+): Promise<PullRemoteBranchResult> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+  if (!opts.branch || opts.branch.startsWith('-')) {
+    throw new Error(`Invalid branch name "${opts.branch}".`);
+  }
+
+  const remoteName = resolveRemoteName(opts.remoteRef, opts.branch, opts.remoteName);
+  const remoteBranch = opts.remoteRef.startsWith(`${remoteName}/`)
+    ? opts.remoteRef.slice(remoteName.length + 1)
+    : opts.branch;
+  if (!remoteBranch || remoteBranch.startsWith('-')) {
+    throw new Error(`Invalid remote branch reference "${opts.remoteRef}".`);
+  }
+  const fullRemoteRef = `refs/remotes/${remoteName}/${remoteBranch}`;
+  const fullLocalRef = `refs/heads/${opts.branch}`;
+
+  // 1. Fetch from the remote first so remote-tracking refs are up to date.
+  await runGit(info.mainRoot, ['fetch', remoteName]);
+
+  if (!(await refExists(info.mainRoot, fullRemoteRef))) {
+    throw new Error(`Remote branch "${opts.remoteRef}" was not found after fetching from "${remoteName}".`);
+  }
+
+  // 2. If no local branch exists yet, create a local tracking branch without switching HEAD.
+  if (!(await refExists(info.mainRoot, fullLocalRef))) {
+    await runGit(info.mainRoot, ['branch', '--track', '--', opts.branch, fullRemoteRef]);
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'created' };
+  }
+
+  // 3. If the branch is checked out in the main checkout or a linked worktree, pull directly there.
+  const checkedOut = (await listWorktrees(info.mainRoot)).find((w) => w.branch === opts.branch);
+  if (checkedOut) {
+    if (!fs.existsSync(checkedOut.path)) {
+      throw new Error(`The checkout for "${opts.branch}" is missing: ${checkedOut.path}.`);
+    }
+    const beforeSha = await runGit(checkedOut.path, ['rev-parse', 'HEAD']);
+    await runGit(checkedOut.path, ['pull', remoteName, `refs/heads/${remoteBranch}`]);
+    const [afterSha, remoteSha] = await Promise.all([
+      runGit(checkedOut.path, ['rev-parse', 'HEAD']),
+      runGit(info.mainRoot, ['rev-parse', fullRemoteRef]),
+    ]);
+    if (beforeSha !== afterSha) {
+      return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'pulled' };
+    }
+    if (afterSha !== remoteSha && (await isAncestor(info.mainRoot, remoteSha, afterSha))) {
+      return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'ahead' };
+    }
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'up-to-date' };
+  }
+
+  // 4. Local branch exists but isn't checked out: fast-forward it safely without modifying HEAD.
+  const [localSha, remoteSha] = await Promise.all([
+    runGit(info.mainRoot, ['rev-parse', fullLocalRef]),
+    runGit(info.mainRoot, ['rev-parse', fullRemoteRef]),
+  ]);
+  if (localSha === remoteSha) {
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'up-to-date' };
+  }
+  if (await isAncestor(info.mainRoot, localSha, remoteSha)) {
+    await runGit(info.mainRoot, [
+      'update-ref',
+      '-m',
+      `pull ${opts.remoteRef}: fast-forward`,
+      fullLocalRef,
+      remoteSha,
+      localSha,
+    ]);
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'pulled' };
+  }
+  if (await isAncestor(info.mainRoot, remoteSha, localSha)) {
+    return { branch: opts.branch, remoteRef: opts.remoteRef, status: 'ahead' };
+  }
+  throw new Error(
+    `Local branch "${opts.branch}" has diverged from ${opts.remoteRef}. Check out "${opts.branch}" first to merge or rebase it.`,
+  );
 }
 
 /** Default branch: origin/HEAD, then master, then main, then the current branch. */

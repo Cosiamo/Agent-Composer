@@ -21,7 +21,7 @@ import type { ProjectManager } from './projects';
 export const VIEW_ID = 'agentComposer.main';
 export const VIEW_TITLES: Record<ViewMode, string> = {
   agent: 'Agent View',
-  git: 'Git View',
+  git: 'Git Branch View',
 };
 
 function currentIconTheme(): IconTheme {
@@ -30,12 +30,13 @@ function currentIconTheme(): IconTheme {
 }
 
 /**
- * Single Activity Bar WebviewView supporting both Agent View (default) and Git View,
- * switched via the view title bar toggle button.
+ * Single Activity Bar WebviewView supporting Agent View (default) and a per-project Git Branch View,
+ * entered from a project's Git branch button and exited via the Back button.
  */
 export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
-  private viewMode: ViewMode;
+  private viewMode: ViewMode = 'agent';
+  private selectedGitMainRoot: string | undefined;
   private readonly externalLimits = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -43,11 +44,19 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly extensionUri: vscode.Uri,
     private readonly projects: ProjectManager,
     private readonly agents: AgentManager,
-    initialMode: ViewMode = 'agent',
   ) {
-    this.viewMode = initialMode;
     this.disposables.push(
-      projects.onDidChange(() => this.pushState()),
+      projects.onDidChange(() => {
+        if (this.viewMode === 'git' && this.selectedGitMainRoot) {
+          const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
+          if (!repo || !repo.isGitRepo) {
+            void this.showAgentView();
+            return;
+          }
+          this.syncViewHeader(repo.name);
+        }
+        this.pushState();
+      }),
       agents.onDidChange(() => {
         this.updateBadge();
         this.pushState();
@@ -60,10 +69,35 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     return this.viewMode;
   }
 
-  async setMode(mode: ViewMode): Promise<void> {
-    this.viewMode = mode;
-    if (this.view) this.view.title = VIEW_TITLES[mode];
-    await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', mode);
+  get selectedGitRoot(): string | undefined {
+    return this.selectedGitMainRoot;
+  }
+
+  private syncViewHeader(repoName?: string): void {
+    if (!this.view) return;
+    this.view.title = VIEW_TITLES[this.viewMode];
+    this.view.description = this.viewMode === 'git' ? repoName : undefined;
+  }
+
+  /** Switches the sidebar to Git Branch View for a single repository (identified by `mainRoot`). */
+  async showGitTree(mainRoot: string): Promise<boolean> {
+    const repo = this.projects.getGitRepo(mainRoot);
+    if (!repo || !repo.isGitRepo) return false;
+    this.viewMode = 'git';
+    this.selectedGitMainRoot = repo.mainRoot;
+    this.syncViewHeader(repo.name);
+    await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'git');
+    this.pushState();
+    void this.projects.refreshGit();
+    return true;
+  }
+
+  /** Returns the sidebar to Agent View and clears the selected Git Branch View repository. */
+  async showAgentView(): Promise<void> {
+    this.viewMode = 'agent';
+    this.selectedGitMainRoot = undefined;
+    this.syncViewHeader();
+    await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
     this.pushState();
   }
 
@@ -76,7 +110,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
-    webviewView.title = VIEW_TITLES[this.viewMode];
+    const activeRepo = this.selectedGitMainRoot ? this.projects.getGitRepo(this.selectedGitMainRoot) : undefined;
+    if (this.viewMode === 'git' && (!activeRepo || !activeRepo.isGitRepo)) {
+      this.viewMode = 'agent';
+      this.selectedGitMainRoot = undefined;
+      void vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
+    }
+    this.syncViewHeader(activeRepo?.name);
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [
@@ -187,21 +227,27 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       };
     });
 
-    const gitProjects: GitProjectView[] = this.projects.listGitRepos().map((repo) => ({
-      id: repo.id,
-      mainRoot: repo.mainRoot,
-      name: repo.name,
-      isGitRepo: repo.isGitRepo,
-      currentBranch: repo.currentBranch,
-      detachedHead: repo.detachedHead,
-      diff: repo.diff,
-      localBranches: buildBranchTree(repo.local, repo.mainRoot, repo.currentBranch, `local:${repo.mainRoot}`),
-      remoteBranches: buildBranchTree(repo.remote, repo.mainRoot, repo.currentBranch, `remote:${repo.mainRoot}`),
-      localCount: repo.local.length,
-      remoteCount: repo.remote.length,
-    }));
+    if (this.viewMode === 'git' && this.selectedGitMainRoot) {
+      const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
+      if (repo && repo.isGitRepo) {
+        const gitProject: GitProjectView = {
+          id: repo.id,
+          mainRoot: repo.mainRoot,
+          name: repo.name,
+          isGitRepo: repo.isGitRepo,
+          currentBranch: repo.currentBranch,
+          detachedHead: repo.detachedHead,
+          diff: repo.diff,
+          localBranches: buildBranchTree(repo.local, repo.mainRoot, repo.currentBranch, `local:${repo.mainRoot}`),
+          remoteBranches: buildBranchTree(repo.remote, repo.mainRoot, repo.currentBranch, `remote:${repo.mainRoot}`),
+          localCount: repo.local.length,
+          remoteCount: repo.remote.length,
+        };
+        return { mode: 'git', agentProjects, gitProject };
+      }
+    }
 
-    return { mode: this.viewMode, agentProjects, gitProjects };
+    return { mode: 'agent', agentProjects };
   }
 
   pushState(): void {
@@ -237,6 +283,12 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       case 'showOlderSessions':
         this.showOlderSessions(msg.projectId);
         break;
+      case 'openGitTree':
+        await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: msg.mainRoot });
+        break;
+      case 'showAgentView':
+        await vscode.commands.executeCommand('agentComposer.showAgentView');
+        break;
       case 'openAgentOnBranch':
         await vscode.commands.executeCommand('agentComposer.openAgentOnBranch', {
           mainRoot: msg.mainRoot,
@@ -251,6 +303,15 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
           branch: msg.branch,
           remote: msg.remote,
           remoteRef: msg.remoteRef,
+        });
+        break;
+      case 'pullRemoteBranch':
+        await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+          mainRoot: msg.mainRoot,
+          branch: msg.branch,
+          remote: true,
+          remoteRef: msg.remoteRef,
+          remoteName: msg.remoteName,
         });
         break;
     }

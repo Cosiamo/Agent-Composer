@@ -4,7 +4,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import * as vscode from 'vscode';
 import { loadNodeSqlite } from '../../../src/core/antigravitySessions';
-import { currentBranch } from '../../../src/core/git';
+import { currentBranch, runGit } from '../../../src/core/git';
 import { claudeProjectDir } from '../../../src/core/sessions';
 import { externalAgentId } from '../../../src/core/sessionDiscovery';
 import {
@@ -18,7 +18,7 @@ import { openUncommittedChanges } from '../../../src/vscode/commands/diff';
 import { startAgent } from '../../../src/vscode/commands/newAgent';
 import { removeProjectFlow } from '../../../src/vscode/commands/projects';
 import { sendSelectionTo } from '../../../src/vscode/commands/sendSelection';
-import type { GitBranchTreeNode } from '../../../src/webview/protocol';
+import type { GitBranchLeafView, GitBranchTreeNode } from '../../../src/webview/protocol';
 import { test } from './harness';
 import { getApi, mcpCall, norm, request, waitFor } from './helpers';
 
@@ -31,15 +31,28 @@ function flattenBranchNames(nodes: GitBranchTreeNode[]): string[] {
   return out.sort();
 }
 
-test('activates in Agent View by default, toggles to Git View, and serves MCP window context', async () => {
+function findBranchNode(nodes: GitBranchTreeNode[], fullName: string, remote = false): GitBranchLeafView | undefined {
+  for (const n of nodes) {
+    if (n.kind === 'folder') {
+      const hit = findBranchNode(n.children, fullName, remote);
+      if (hit) return hit;
+    } else if (n.remote === remote && (remote ? (n.remoteRef ?? n.fullName) === fullName : n.fullName === fullName)) {
+      return n;
+    }
+  }
+  return undefined;
+}
+
+test('activates in Agent View by default, ignores Git Branch View with no repos, and serves MCP window context', async () => {
   const api = await getApi();
   assert.equal(api.sidebar.mode, 'agent');
+  assert.equal(api.sidebar.selectedGitRoot, undefined);
+  assert.equal(api.sidebar.buildState().gitProject, undefined);
 
+  // With no associated Git repositories, showGitView stays cleanly in Agent View.
   await vscode.commands.executeCommand('agentComposer.showGitView');
-  assert.equal(api.sidebar.mode, 'git');
-
-  await vscode.commands.executeCommand('agentComposer.showAgentView');
   assert.equal(api.sidebar.mode, 'agent');
+  assert.equal(api.sidebar.selectedGitRoot, undefined);
 
   const repo = process.env.AC_TEST_REPO!;
   const doc = await vscode.workspace.openTextDocument(path.join(repo, 'src', 'a.ts'));
@@ -63,80 +76,195 @@ test('activates in Agent View by default, toggles to Git View, and serves MCP wi
   assert.equal(selRes.selection.endLine, 2);
 });
 
-test('associates project, lists all local and remote branches in Git View, and separates worktrees only in Agent View', async () => {
+test('opens single-project Git Branch View from Agent View with Back navigation and shared worktree branches', async () => {
   const api = await getApi();
   const repo = process.env.AC_TEST_REPO!;
+  const secondRepo = process.env.AC_TEST_REPO_2!;
+  const plainDir = process.env.AC_TEST_PLAIN_DIR!;
 
   const mainProject = await api.projects.addFolder(repo);
-  assert.equal(mainProject.isWorktree, false);
-  assert.equal(mainProject.branch, 'master');
+  const secondProject = await api.projects.addFolder(secondRepo);
+  const plainProject = await api.projects.addFolder(plainDir);
 
-  let state = api.sidebar.buildState();
-  assert.equal(state.agentProjects.length, 1);
-  assert.equal(state.gitProjects.length, 1);
-  assert.deepEqual(flattenBranchNames(state.gitProjects[0].localBranches), ['feature/checkout-test', 'master']);
-  assert.deepEqual(flattenBranchNames(state.gitProjects[0].remoteBranches), [
-    'origin/feature/remote-only',
-    'origin/master',
-  ]);
+  try {
+    assert.equal(mainProject.isWorktree, false);
+    assert.equal(mainProject.branch, 'master');
+    assert.equal(plainProject.isGitRepo, false);
 
-  // Default mode: checkout checks out branch in place inside the main project
-  const checkedOutAgent = await startAgent(
-    { projects: api.projects, agents: api.agents },
-    {
-      project: mainProject,
-      branchChoice: { kind: 'existing', branch: 'feature/checkout-test' },
-      openMode: 'checkout',
-      harness: 'antigravity',
-    },
-  );
-  assert.equal(await currentBranch(repo), 'feature/checkout-test');
-  assert.equal(checkedOutAgent.projectId, mainProject.id);
-  assert.equal(checkedOutAgent.worktree, false);
+    let state = api.sidebar.buildState();
+    assert.equal(state.mode, 'agent');
+    assert.equal(state.gitProject, undefined);
+    assert.equal(state.agentProjects.length, 3);
+    assert.equal(state.agentProjects.find((p) => p.id === mainProject.id)?.isGitRepo, true);
+    assert.equal(state.agentProjects.find((p) => p.id === plainProject.id)?.isGitRepo, false);
 
-  // Switch back to master so we can open feature/checkout-test as a worktree
-  await vscode.commands.executeCommand('agentComposer.checkoutBranch', {
-    mainRoot: repo,
-    branch: 'master',
-    remote: false,
-  });
-  assert.equal(await currentBranch(repo), 'master');
+    // Opening Git Branch View for repo #1 displays ONLY repo #1's branches
+    await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: repo });
+    assert.equal(api.sidebar.mode, 'git');
+    assert.equal(norm(api.sidebar.selectedGitRoot!), norm(repo));
+    state = api.sidebar.buildState();
+    assert.equal(state.mode, 'git');
+    assert.ok(state.gitProject);
+    assert.equal(norm(state.gitProject.mainRoot), norm(repo));
+    assert.deepEqual(flattenBranchNames(state.gitProject.localBranches), ['feature/checkout-test', 'master']);
+    assert.deepEqual(flattenBranchNames(state.gitProject.remoteBranches), [
+      'origin/feature/checkout-test',
+      'origin/feature/remote-only',
+      'origin/master',
+    ]);
+    // Before fetch, feature/checkout-test is in sync with its stale remote-tracking ref
+    assert.equal(findBranchNode(state.gitProject.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject.localBranches, 'feature/checkout-test')?.behindCount, undefined);
 
-  // Worktree mode: creates a SEPARATE project in Agent View, while Git View still shows 1 deduplicated project!
-  const wtAgent = await startAgent(
-    { projects: api.projects, agents: api.agents },
-    {
-      project: mainProject,
-      branchChoice: { kind: 'existing', branch: 'feature/checkout-test' },
-      openMode: 'worktree',
-      harness: 'antigravity',
-    },
-  );
-  assert.equal(wtAgent.worktree, true);
-  assert.notEqual(wtAgent.projectId, mainProject.id);
+    // Fetching from Remote updates remote-tracking refs and surfaces behindCount = 2 on matching branches
+    await vscode.commands.executeCommand('agentComposer.fetchRemotes', { mainRoot: repo });
+    state = api.sidebar.buildState();
+    assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, 2);
+    const localCheckoutNode = findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test');
+    assert.equal(localCheckoutNode?.behindCount, 2);
+    assert.equal(localCheckoutNode?.behindRemoteRef, 'origin/feature/checkout-test');
+    assert.equal(localCheckoutNode?.behindRemoteName, 'origin');
+    assert.equal(
+      findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/remote-only', true)?.behindCount,
+      undefined,
+    );
 
-  state = api.sidebar.buildState();
-  assert.equal(state.agentProjects.length, 2, 'Agent View lists main project and worktree as separate projects');
-  assert.equal(state.gitProjects.length, 1, 'Git View deduplicates worktrees under the single repository');
+    // Pulling directly from the out-of-sync local branch context fast-forwards it and clears behindCount
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: localCheckoutNode!.fullName,
+      remote: false,
+      remoteRef: localCheckoutNode!.behindRemoteRef,
+      remoteName: localCheckoutNode!.behindRemoteName,
+    });
+    assert.equal(await currentBranch(repo), 'master');
+    state = api.sidebar.buildState();
+    assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindRemoteRef, undefined);
 
-  const wtProject = state.agentProjects.find((p) => p.isWorktree);
-  assert.ok(wtProject);
-  assert.equal(wtProject.branch, 'feature/checkout-test');
-  assert.equal(wtProject.agents.length, 1);
+    // Pulling a remote-only branch fetches and creates the local tracking branch without switching HEAD
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: 'feature/remote-only',
+      remote: true,
+      remoteRef: 'origin/feature/remote-only',
+      remoteName: 'origin',
+    });
+    assert.equal(await currentBranch(repo), 'master');
+    state = api.sidebar.buildState();
+    assert.deepEqual(flattenBranchNames(state.gitProject!.localBranches), [
+      'feature/checkout-test',
+      'feature/remote-only',
+      'master',
+    ]);
+    // Pulling an already checked-out branch succeeds cleanly
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: 'master',
+      remote: true,
+      remoteRef: 'origin/master',
+      remoteName: 'origin',
+    });
+    await runGit(repo, ['branch', '-D', 'feature/remote-only']);
+    await api.projects.refreshGit();
 
-  // Clean up worktree agent & worktree project cleanly
-  await api.agents.remove(checkedOutAgent.id);
-  await removeProjectFlow(
-    {
-      projects: api.projects,
-      agents: api.agents,
-      ask: async () => 'Remove and Delete Worktree Folder',
-    },
-    wtProject.id,
-  );
-  await api.projects.refreshGit();
-  assert.equal(api.projects.list().length, 1);
-  assert.equal(fs.existsSync(wtProject.root), false);
+    // Back returns cleanly to Agent View
+    await vscode.commands.executeCommand('agentComposer.showAgentView');
+    assert.equal(api.sidebar.mode, 'agent');
+    assert.equal(api.sidebar.selectedGitRoot, undefined);
+    assert.equal(api.sidebar.buildState().gitProject, undefined);
+
+    // Opening Git Branch View for repo #2 displays ONLY repo #2's branches
+    await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: secondProject.id });
+    state = api.sidebar.buildState();
+    assert.equal(state.mode, 'git');
+    assert.equal(norm(state.gitProject!.mainRoot), norm(secondRepo));
+    assert.deepEqual(flattenBranchNames(state.gitProject!.localBranches), ['dev', 'main']);
+
+    // Non-Git project cannot open Git Branch View
+    await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: plainProject.id });
+    assert.equal(norm(api.sidebar.selectedGitRoot!), norm(secondRepo));
+
+    // Removing the currently viewed Git project automatically returns to Agent View
+    await api.projects.remove(secondProject.id);
+    await waitFor(() => api.sidebar.mode === 'agent', 2000, 'fallback to Agent View after removing viewed repo');
+    assert.equal(api.sidebar.selectedGitRoot, undefined);
+
+    await api.projects.remove(plainProject.id);
+
+    // Default mode: checkout checks out branch in place inside the main project
+    const checkedOutAgent = await startAgent(
+      { projects: api.projects, agents: api.agents },
+      {
+        project: mainProject,
+        branchChoice: { kind: 'existing', branch: 'feature/checkout-test' },
+        openMode: 'checkout',
+        harness: 'antigravity',
+      },
+    );
+    assert.equal(await currentBranch(repo), 'feature/checkout-test');
+    assert.equal(checkedOutAgent.projectId, mainProject.id);
+    assert.equal(checkedOutAgent.worktree, false);
+
+    // Switch back to master so we can open feature/checkout-test as a worktree
+    await vscode.commands.executeCommand('agentComposer.checkoutBranch', {
+      mainRoot: repo,
+      branch: 'master',
+      remote: false,
+    });
+    assert.equal(await currentBranch(repo), 'master');
+
+    // Worktree mode: creates a SEPARATE project in Agent View, sharing the repository's single Git Branch View
+    const wtAgent = await startAgent(
+      { projects: api.projects, agents: api.agents },
+      {
+        project: mainProject,
+        branchChoice: { kind: 'existing', branch: 'feature/checkout-test' },
+        openMode: 'worktree',
+        harness: 'antigravity',
+      },
+    );
+    assert.equal(wtAgent.worktree, true);
+    assert.notEqual(wtAgent.projectId, mainProject.id);
+
+    state = api.sidebar.buildState();
+    assert.equal(state.agentProjects.length, 2, 'Agent View lists main project and worktree as separate projects');
+
+    const wtProject = state.agentProjects.find((p) => p.isWorktree);
+    assert.ok(wtProject);
+    assert.equal(wtProject.branch, 'feature/checkout-test');
+    assert.equal(wtProject.agents.length, 1);
+
+    // Opening Git Branch View from the worktree project opens the shared repository branches with worktree badge
+    await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: wtProject.id });
+    state = api.sidebar.buildState();
+    assert.equal(state.mode, 'git');
+    assert.equal(norm(state.gitProject!.mainRoot), norm(repo));
+    const wtBranchNode = findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test');
+    assert.equal(wtBranchNode?.checkedOutInWorktree, true);
+
+    await vscode.commands.executeCommand('agentComposer.showAgentView');
+    assert.equal(api.sidebar.mode, 'agent');
+
+    // Clean up worktree agent & worktree project cleanly
+    await api.agents.remove(checkedOutAgent.id);
+    await removeProjectFlow(
+      {
+        projects: api.projects,
+        agents: api.agents,
+        ask: async () => 'Remove and Delete Worktree Folder',
+      },
+      wtProject.id,
+    );
+    await api.projects.refreshGit();
+    assert.equal(api.projects.list().length, 1);
+    assert.equal(fs.existsSync(wtProject.root), false);
+  } finally {
+    await api.sidebar.showAgentView();
+    if (api.projects.get(secondProject.id)) await api.projects.remove(secondProject.id);
+    if (api.projects.get(plainProject.id)) await api.projects.remove(plainProject.id);
+  }
 });
 
 test('tracks uncommitted diff stats per project and opens multi-file diff viewer', async () => {

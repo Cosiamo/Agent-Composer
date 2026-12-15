@@ -19,6 +19,7 @@ export interface WebviewContextArg {
   branch?: string;
   remote?: boolean;
   remoteRef?: string;
+  remoteName?: string;
   worktreePath?: string;
 }
 
@@ -95,4 +96,58 @@ export async function resolveProjectId(
     { placeHolder },
   );
   return picked?.id;
+}
+
+/** Resolves a Git repository's `mainRoot` from a command arg, webview context, or QuickPick. */
+export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown): Promise<string | undefined> {
+  if (typeof arg === 'string') {
+    const byId = projects.get(arg);
+    const repo = byId ? projects.getGitRepo(byId.mainRoot) : projects.getGitRepo(arg);
+    if (!repo) return undefined;
+    if (!repo.isGitRepo) {
+      void vscode.window.showInformationMessage(`${repo.name} is not a Git repository.`);
+      return undefined;
+    }
+    return repo.mainRoot;
+  }
+
+  const ctx = asContextArg(arg);
+  if (ctx && (ctx.projectId || ctx.mainRoot || ctx.root)) {
+    const target =
+      (ctx.projectId ? projects.get(ctx.projectId) : undefined) ??
+      (ctx.root ? projects.findByRoot(ctx.root) : undefined);
+    const repo = target
+      ? projects.getGitRepo(target.mainRoot)
+      : ctx.mainRoot
+        ? projects.getGitRepo(ctx.mainRoot)
+        : undefined;
+    if (!repo) return undefined;
+    if (!repo.isGitRepo) {
+      void vscode.window.showInformationMessage(`${repo.name} is not a Git repository.`);
+      return undefined;
+    }
+    return repo.mainRoot;
+  }
+
+  const repos = projects.listGitRepos().filter((r) => r.isGitRepo);
+  if (repos.length === 0) {
+    void vscode.window.showInformationMessage('No Git repositories are associated with Agent Composer yet.');
+    return undefined;
+  }
+  if (repos.length === 1) return repos[0].mainRoot;
+
+  const picked = await vscode.window.showQuickPick(
+    repos.map((r) => ({
+      label: `$(repo) ${r.name}`,
+      description: r.currentBranch ?? (r.detachedHead ? 'Detached HEAD' : undefined),
+      detail: r.mainRoot,
+      mainRoot: r.mainRoot,
+    })),
+    {
+      title: 'Git Branch View',
+      placeHolder: 'Choose a project to open in Git Branch View',
+      matchOnDetail: true,
+    },
+  );
+  return picked?.mainRoot;
 }

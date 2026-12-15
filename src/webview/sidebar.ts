@@ -25,6 +25,9 @@ const rootEl = document.getElementById('app') as HTMLElement;
 
 const collapsedIds = new Set<string>(vscodeApi.getState()?.collapsed ?? []);
 let currentState: SidebarState | undefined;
+let lastRenderedMode: SidebarState['mode'] | undefined;
+let lastRenderedGitRoot: string | undefined;
+let lastGitTriggerProjectId: string | undefined;
 
 function saveCollapsed(): void {
   vscodeApi.setState({ collapsed: [...collapsedIds] });
@@ -63,16 +66,16 @@ const WORKTREE_PATH = 'M5 3.25a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm6.25.75a.7
 const BRANCH_PATH = 'M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z';
 const FOLDER_PATH = 'M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z';
 const PLUS_PATH = 'M7.75 2a.75.75 0 0 1 .75.75V7h4.25a.75.75 0 0 1 0 1.5H8.5v4.25a.75.75 0 0 1-1.5 0V8.5H2.75a.75.75 0 0 1 0-1.5H7V2.75A.75.75 0 0 1 7.75 2Z';
+const ARROW_LEFT_PATH = 'M7.78 12.53a.75.75 0 0 1-1.06 0L2.47 8.28a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L4.81 7h8.44a.75.75 0 0 1 0 1.5H4.81l2.97 2.97a.75.75 0 0 1 0 1.06Z';
 
 function createDiffButton(projectId: string, projectName: string, added: number, removed: number, files: number): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'diff-btn';
   const fileWord = files === 1 ? 'file' : 'files';
-  btn.setAttribute(
-    'aria-label',
-    `+${added} -${removed} — View uncommitted changes in ${projectName} (${files} ${fileWord})`,
-  );
+  const label = `+${added} -${removed} — View uncommitted changes in ${projectName} (${files} ${fileWord})`;
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     vscodeApi.postMessage({ type: 'openDiff', projectId });
@@ -88,14 +91,11 @@ function createDiffButton(projectId: string, projectName: string, added: number,
   return btn;
 }
 
-function renderEmpty(mode: SidebarState['mode']): HTMLElement {
+function renderEmpty(): HTMLElement {
   const box = document.createElement('div');
   box.className = 'empty-state';
   const msg = document.createElement('p');
-  msg.textContent =
-    mode === 'agent'
-      ? 'Add a project to open Claude Code, Codex, or Antigravity agents on any branch or worktree.'
-      : 'Add a project to browse all of its local and remote Git branches.';
+  msg.textContent = 'Add a project to open Claude Code, Codex, or Antigravity agents on any branch or worktree.';
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'primary-btn';
@@ -201,6 +201,7 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
     branch: project.branch,
     dirty: !!project.diff?.dirty,
     hasBranch: !!project.branch,
+    isGitRepo: project.isGitRepo,
   });
 
   const toggle = document.createElement('button');
@@ -245,10 +246,32 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
     );
   }
 
+  if (project.isGitRepo) {
+    const gitBtn = document.createElement('button');
+    gitBtn.type = 'button';
+    gitBtn.className = 'icon-btn';
+    gitBtn.dataset.gitTreeProjectId = project.id;
+    const gitLabel =
+      project.isWorktree && branchText
+        ? `Open Git Branch View for ${project.name} (${branchText} worktree)`
+        : `Open Git Branch View for ${project.name}`;
+    gitBtn.setAttribute('aria-label', gitLabel);
+    gitBtn.title = gitLabel;
+    gitBtn.appendChild(svgIcon(BRANCH_PATH));
+    gitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      lastGitTriggerProjectId = project.id;
+      vscodeApi.postMessage({ type: 'openGitTree', mainRoot: project.mainRoot });
+    });
+    header.appendChild(gitBtn);
+  }
+
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
   addBtn.className = 'icon-btn';
-  addBtn.setAttribute('aria-label', `New agent in ${project.name}${branchText ? ` (${branchText})` : ''}`);
+  const addLabel = `New agent in ${project.name}${branchText ? ` (${branchText})` : ''}`;
+  addBtn.setAttribute('aria-label', addLabel);
+  addBtn.title = addLabel;
   addBtn.appendChild(svgIcon(PLUS_PATH));
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -302,7 +325,12 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
   return li;
 }
 
-function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: number): HTMLUListElement {
+function renderBranchNodes(
+  nodes: GitBranchTreeNode[],
+  mainRoot: string,
+  depth: number,
+  isRemoteGroup: boolean,
+): HTMLUListElement {
   const ul = document.createElement('ul');
   ul.className = 'branch-list';
 
@@ -319,6 +347,13 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       btn.style.setProperty('--depth', String(depth));
       btn.setAttribute('aria-expanded', String(expanded));
       btn.setAttribute('aria-controls', childListId);
+      if (isRemoteGroup && depth === 0) {
+        setContext(btn, {
+          webviewSection: 'remote-group',
+          mainRoot,
+          remoteName: node.label,
+        });
+      }
       btn.addEventListener('click', () => toggleCollapsed(collapseKey));
 
       const chev = document.createElement('span');
@@ -333,33 +368,61 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       li.appendChild(btn);
 
       if (expanded) {
-        const sub = renderBranchNodes(node.children, mainRoot, depth + 1);
+        const sub = renderBranchNodes(node.children, mainRoot, depth + 1, isRemoteGroup);
         sub.id = childListId;
         li.appendChild(sub);
       }
     } else {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `branch-row${node.isCurrent ? ' is-current' : ''}`;
+      btn.className = `branch-row${node.isCurrent ? ' is-current' : node.checkedOutInWorktree ? ' is-worktree' : ''}`;
       btn.style.setProperty('--depth', String(depth));
-      const suffix = node.isCurrent ? ', active branch' : node.checkedOutInWorktree ? ', checked out in worktree' : '';
-      btn.setAttribute('aria-label', `${node.remote ? node.remoteRef ?? node.fullName : node.fullName}${suffix}`);
+      const displayName = node.remote ? (node.remoteRef ?? node.fullName) : node.fullName;
+      const behindCount = node.behindCount && node.behindCount > 0 ? node.behindCount : 0;
+      const behindText =
+        behindCount > 0 ? `${behindCount} ${behindCount === 1 ? 'commit' : 'commits'} to pull` : '';
+      const suffix = node.remote
+        ? `${behindText ? `, ${behindText}` : ''}, pull remote branch`
+        : `${
+            node.isCurrent ? ', active branch' : node.checkedOutInWorktree ? ', checked out in worktree' : ''
+          }${behindText ? `, ${behindText}` : ''}`;
+      btn.setAttribute('aria-label', `${displayName}${suffix}`);
+      btn.title = node.remote
+        ? behindText
+          ? `Fetch and pull ${displayName} (${behindText})`
+          : `Fetch and pull ${displayName}`
+        : behindText
+          ? `${displayName} (${behindText}${node.behindRemoteRef ? ` from ${node.behindRemoteRef}` : ''})`
+          : displayName;
+      const pullRemoteRef = node.remote ? node.remoteRef : node.behindRemoteRef;
+      const pullRemoteName = node.remote ? node.remoteName : node.behindRemoteName;
       setContext(btn, {
         webviewSection: node.remote ? 'branch-remote' : node.checkedOutInWorktree ? 'branch-worktree' : 'branch-local',
         mainRoot,
         branch: node.fullName,
         remote: node.remote,
-        remoteRef: node.remoteRef,
+        remoteRef: pullRemoteRef,
+        remoteName: pullRemoteName,
+        behind: behindCount > 0 && !!pullRemoteRef,
         current: node.isCurrent,
         worktreePath: node.checkedOutInWorktree ? node.checkedOutAt : undefined,
       });
       btn.addEventListener('click', () => {
+        if (node.remote) {
+          vscodeApi.postMessage({
+            type: 'pullRemoteBranch',
+            mainRoot,
+            branch: node.fullName,
+            remoteRef: node.remoteRef ?? node.fullName,
+            remoteName: node.remoteName,
+          });
+          return;
+        }
         vscodeApi.postMessage({
           type: 'openAgentOnBranch',
           mainRoot,
           branch: node.fullName,
-          remote: node.remote,
-          remoteRef: node.remoteRef,
+          remote: false,
         });
       });
 
@@ -368,6 +431,14 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       label.className = 'branch-name';
       label.textContent = node.label;
       btn.append(icon, label);
+
+      if (behindCount > 0) {
+        const behind = document.createElement('span');
+        behind.className = 'branch-behind';
+        behind.setAttribute('aria-hidden', 'true');
+        behind.textContent = `↓${behindCount}`;
+        btn.appendChild(behind);
+      }
 
       if (node.isCurrent) {
         const badge = document.createElement('span');
@@ -394,6 +465,7 @@ function renderBranchGroup(
   nodes: GitBranchTreeNode[],
   mainRoot: string,
   groupKey: string,
+  isRemote: boolean,
 ): HTMLDivElement {
   const wrap = document.createElement('div');
   wrap.className = 'branch-group';
@@ -405,6 +477,12 @@ function renderBranchGroup(
   toggle.className = 'group-toggle';
   toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', listId);
+  if (isRemote) {
+    setContext(toggle, {
+      webviewSection: 'remote-group',
+      mainRoot,
+    });
+  }
   toggle.addEventListener('click', () => toggleCollapsed(groupKey));
 
   const chev = document.createElement('span');
@@ -420,9 +498,15 @@ function renderBranchGroup(
       const empty = document.createElement('div');
       empty.className = 'empty-agents-row';
       empty.textContent = `No ${label.toLowerCase()} branches.`;
+      if (isRemote) {
+        setContext(empty, {
+          webviewSection: 'remote-group',
+          mainRoot,
+        });
+      }
       wrap.appendChild(empty);
     } else {
-      const list = renderBranchNodes(nodes, mainRoot, 0);
+      const list = renderBranchNodes(nodes, mainRoot, 0, isRemote);
       list.id = listId;
       wrap.appendChild(list);
     }
@@ -430,17 +514,32 @@ function renderBranchGroup(
   return wrap;
 }
 
-function renderGitProject(project: GitProjectView): HTMLLIElement {
-  const li = document.createElement('li');
-  li.className = 'project-section';
+function renderGitView(project: GitProjectView): { header: HTMLElement; body: HTMLElement; backBtn: HTMLButtonElement } {
+  const header = document.createElement('header');
+  header.className = 'git-view-header';
 
-  const collapseKey = `git-project:${project.mainRoot}`;
-  const expanded = !collapsedIds.has(collapseKey);
-  const bodyId = `git-body-${project.id}`;
+  const nav = document.createElement('nav');
+  nav.className = 'git-view-nav';
+  nav.setAttribute('aria-label', 'Git Branch View');
 
-  const header = document.createElement('div');
-  header.className = 'project-header';
-  setContext(header, {
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.className = 'back-btn';
+  backBtn.setAttribute('aria-label', 'Back to Agent View');
+  backBtn.title = 'Back to Agent View';
+  backBtn.appendChild(svgIcon(ARROW_LEFT_PATH, 'back-icon'));
+  const backLabel = document.createElement('span');
+  backLabel.textContent = 'Back';
+  backBtn.appendChild(backLabel);
+  backBtn.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'showAgentView' });
+  });
+  nav.appendChild(backBtn);
+  header.appendChild(nav);
+
+  const projectHeader = document.createElement('div');
+  projectHeader.className = 'git-project-header';
+  setContext(projectHeader, {
     webviewSection: 'git-project',
     projectId: project.id,
     root: project.mainRoot,
@@ -448,97 +547,129 @@ function renderGitProject(project: GitProjectView): HTMLLIElement {
     dirty: !!project.diff?.dirty,
   });
 
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.className = 'project-toggle';
-  toggle.setAttribute('aria-expanded', String(expanded));
-  toggle.setAttribute('aria-controls', bodyId);
-  toggle.addEventListener('click', () => toggleCollapsed(collapseKey));
+  const identity = document.createElement('div');
+  identity.className = 'git-project-identity';
+  identity.appendChild(svgIcon(REPO_PATH, 'row-icon'));
 
-  const chev = document.createElement('span');
-  chev.className = `chevron${expanded ? ' expanded' : ''}`;
-  chev.appendChild(svgIcon(CHEVRON_PATH));
-  const icon = svgIcon(REPO_PATH, 'row-icon');
-  const name = document.createElement('span');
-  name.className = 'project-name';
-  name.textContent = project.name;
-  toggle.append(chev, icon, name);
+  const title = document.createElement('h1');
+  title.className = 'git-project-title';
+  title.textContent = project.name;
+  title.title = project.mainRoot;
+  identity.appendChild(title);
 
   const cur = project.currentBranch ?? (project.detachedHead ? 'Detached HEAD' : undefined);
   if (cur) {
     const br = document.createElement('span');
     br.className = 'branch-tag';
     br.textContent = cur;
-    toggle.appendChild(br);
+    identity.appendChild(br);
   }
-  header.appendChild(toggle);
+  projectHeader.appendChild(identity);
 
   if (project.diff?.dirty) {
-    header.appendChild(
+    projectHeader.appendChild(
       createDiffButton(project.id, project.name, project.diff.added, project.diff.removed, project.diff.files),
     );
   }
 
-  li.appendChild(header);
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'icon-btn';
+  const addLabel = `New agent in ${project.name}${cur ? ` (${cur})` : ''}`;
+  addBtn.setAttribute('aria-label', addLabel);
+  addBtn.title = addLabel;
+  addBtn.appendChild(svgIcon(PLUS_PATH));
+  addBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    vscodeApi.postMessage({ type: 'newAgent', projectId: project.id });
+  });
+  projectHeader.appendChild(addBtn);
 
-  if (expanded) {
-    const body = document.createElement('div');
-    body.id = bodyId;
-    if (!project.isGitRepo) {
-      const note = document.createElement('div');
-      note.className = 'empty-agents-row';
-      note.textContent = 'Not a Git repository.';
-      body.appendChild(note);
-    } else {
-      body.appendChild(
-        renderBranchGroup('Local', project.localCount, project.localBranches, project.mainRoot, `local:${project.mainRoot}`),
-      );
-      body.appendChild(
-        renderBranchGroup(
-          'Remote',
-          project.remoteCount,
-          project.remoteBranches,
-          project.mainRoot,
-          `remote:${project.mainRoot}`,
-        ),
-      );
-    }
-    li.appendChild(body);
+  header.appendChild(projectHeader);
+
+  const body = document.createElement('main');
+  body.className = 'git-view-body';
+  if (!project.isGitRepo) {
+    const note = document.createElement('div');
+    note.className = 'empty-agents-row';
+    note.textContent = 'Not a Git repository.';
+    body.appendChild(note);
+  } else {
+    body.appendChild(
+      renderBranchGroup(
+        'Local',
+        project.localCount,
+        project.localBranches,
+        project.mainRoot,
+        `local:${project.mainRoot}`,
+        false,
+      ),
+    );
+    body.appendChild(
+      renderBranchGroup(
+        'Remote',
+        project.remoteCount,
+        project.remoteBranches,
+        project.mainRoot,
+        `remote:${project.mainRoot}`,
+        true,
+      ),
+    );
   }
 
-  return li;
+  return { header, body, backBtn };
 }
 
 function render(state: SidebarState): void {
+  const modeChanged = lastRenderedMode !== undefined && lastRenderedMode !== state.mode;
+  const gitRootChanged = state.mode === 'git' && lastRenderedGitRoot !== state.gitProject?.mainRoot;
+  const transitionedToGit = state.mode === 'git' && (modeChanged || gitRootChanged);
+  const transitionedToAgent = state.mode === 'agent' && modeChanged;
+  const focusWasInWebview = document.activeElement instanceof HTMLElement && document.activeElement !== document.body;
+
   currentState = state;
+  lastRenderedMode = state.mode;
+  lastRenderedGitRoot = state.gitProject?.mainRoot;
   rootEl.replaceChildren();
 
-  const main = document.createElement('main');
-  if (state.mode === 'agent') {
-    if (state.agentProjects.length === 0) {
-      main.appendChild(renderEmpty('agent'));
-    } else {
-      const ul = document.createElement('ul');
-      ul.className = 'project-list';
-      for (const project of state.agentProjects) {
-        ul.appendChild(renderAgentProject(project));
-      }
-      main.appendChild(ul);
+  if (state.mode === 'git' && state.gitProject) {
+    document.title = `${state.gitProject.name} Git Branch View — Agent Composer`;
+    const { header, body, backBtn } = renderGitView(state.gitProject);
+    rootEl.append(header, body);
+    if (transitionedToGit) {
+      window.scrollTo(0, 0);
+      backBtn.focus({ preventScroll: true });
     }
-  } else {
-    if (state.gitProjects.length === 0) {
-      main.appendChild(renderEmpty('git'));
-    } else {
-      const ul = document.createElement('ul');
-      ul.className = 'project-list';
-      for (const project of state.gitProjects) {
-        ul.appendChild(renderGitProject(project));
-      }
-      main.appendChild(ul);
-    }
+    return;
   }
 
+  document.title = 'Agent View — Agent Composer';
+  const main = document.createElement('main');
+  if (state.agentProjects.length === 0) {
+    main.appendChild(renderEmpty());
+  } else {
+    const ul = document.createElement('ul');
+    ul.className = 'project-list';
+    for (const project of state.agentProjects) {
+      ul.appendChild(renderAgentProject(project));
+    }
+    main.appendChild(ul);
+  }
   rootEl.appendChild(main);
+
+  if (transitionedToAgent && lastGitTriggerProjectId) {
+    const triggerId = lastGitTriggerProjectId;
+    lastGitTriggerProjectId = undefined;
+    if (focusWasInWebview) {
+      const buttons = rootEl.querySelectorAll<HTMLButtonElement>('button[data-git-tree-project-id]');
+      for (const btn of buttons) {
+        if (btn.dataset.gitTreeProjectId === triggerId) {
+          btn.focus({ preventScroll: true });
+          break;
+        }
+      }
+    }
+  }
 }
 
 window.addEventListener('message', (event: MessageEvent<ExtensionToWebviewMessage>) => {
