@@ -53,6 +53,7 @@ interface GitTreeLiveDom {
   panelOpen: boolean;
   workspace: HTMLElement;
   commitPane: HTMLElement;
+  workingPanel?: HTMLElement;
   splitter?: HTMLElement;
   projectHeaderSlot: HTMLElement;
   scopeAllBtn: HTMLButtonElement;
@@ -60,9 +61,6 @@ interface GitTreeLiveDom {
   changesToggleBtn: HTMLButtonElement;
   pushBtn: HTMLButtonElement;
   panelCountBadge?: HTMLElement;
-  dockTriggerBtn?: HTMLButtonElement;
-  dockPopover?: HTMLElement;
-  dockOptionBtns?: Map<WorkingPanelPosition, HTMLButtonElement>;
   stageAllCheckbox?: HTMLInputElement;
   stageAllText?: HTMLElement;
   revertBtn?: HTMLButtonElement;
@@ -127,19 +125,6 @@ const ARROW_UP_PATH = 'M3.47 7.78a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.0
 const DISCARD_PATH = 'M3.5 5.25 1.22 7.53a.75.75 0 0 0 0 1.06l2.28 2.28a.75.75 0 1 0 1.06-1.06L3.56 8.81h5.69a2.75 2.75 0 1 1 0 5.5H6.5a.75.75 0 0 0 0 1.5h2.75a4.25 4.25 0 0 0 0-8.5H3.56l1-1a.75.75 0 0 0-1.06-1.06Z';
 const STASH_PATH = 'M1.75 2.5A1.75 1.75 0 0 1 3.5.75h9a1.75 1.75 0 0 1 1.75 1.75v11A1.75 1.75 0 0 1 12.5 15.25h-9a1.75 1.75 0 0 1-1.75-1.75Zm1.75-.25a.25.25 0 0 0-.25.25v6h2.6a.75.75 0 0 1 .69.46l.41.98a.75.75 0 0 0 .69.46h.72a.75.75 0 0 0 .69-.46l.41-.98a.75.75 0 0 1 .69-.46h2.6v-6a.25.25 0 0 0-.25-.25Zm9.25 7.75h-2.1l-.22.52a2.25 2.25 0 0 1-2.07 1.38h-.72a2.25 2.25 0 0 1-2.07-1.38l-.22-.52H3.25v3.5c0 .138.112.25.25.25h9a.25.25 0 0 0 .25-.25Z';
 const CLOSE_PATH = 'M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l3.22 3.22a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-3.22 3.22a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z';
-const DOCK_PATHS: Record<WorkingPanelPosition, string> = {
-  bottom: 'M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2ZM1.5 3.75a.25.25 0 0 1 .25-.25h12.5a.25.25 0 0 1 .25.25V9h-13Z',
-  top: 'M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2ZM1.5 7h13v5.25a.25.25 0 0 1-.25.25H1.75a.25.25 0 0 1-.25-.25Z',
-  left: 'M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2ZM6 3.5h8.25a.25.25 0 0 1 .25.25v8.5a.25.25 0 0 1-.25.25H6Z',
-  right: 'M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-8.5A1.75 1.75 0 0 0 14.25 2ZM1.75 3.5H10v9H1.75a.25.25 0 0 1-.25-.25v-8.5a.25.25 0 0 1 .25-.25Z',
-};
-const DOCK_LABELS: Record<WorkingPanelPosition, string> = {
-  top: 'Top',
-  bottom: 'Bottom',
-  left: 'Left',
-  right: 'Right',
-};
-const PANEL_POSITIONS: WorkingPanelPosition[] = ['top', 'bottom', 'left', 'right'];
 const DEFAULT_PANEL_SIZE_PCT = 42;
 const SUPPORTS_POPOVER = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 const SUPPORTS_ANCHOR_AREA = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area', 'block-end');
@@ -1500,6 +1485,13 @@ function updateWorkingPanelDynamic(dom: GitTreeLiveDom, wt: GitWorkingTreeState)
   const fullyStagedCount = wt.files.filter((f) => f.staged && !f.unstaged).length;
   const anyStagedCount = wt.stagedCount;
 
+  if (dom.workingPanel) {
+    setContext(dom.workingPanel, {
+      webviewSection: 'working-changes-panel',
+      panelPosition: wt.panel.position,
+    });
+  }
+
   if (dom.panelCountBadge) {
     dom.panelCountBadge.textContent =
       total === 0 ? '0' : anyStagedCount > 0 ? `${anyStagedCount}/${total}` : String(total);
@@ -1507,19 +1499,6 @@ function updateWorkingPanelDynamic(dom: GitTreeLiveDom, wt: GitWorkingTreeState)
       total === 0
         ? 'No uncommitted changes'
         : `${anyStagedCount} staged of ${total} changed ${total === 1 ? 'file' : 'files'}`;
-  }
-
-  if (dom.dockTriggerBtn) {
-    dom.dockTriggerBtn.replaceChildren(svgIcon(DOCK_PATHS[wt.panel.position], 'btn-icon'));
-    const label = `Panel position: ${DOCK_LABELS[wt.panel.position]}`;
-    dom.dockTriggerBtn.title = label;
-    dom.dockTriggerBtn.setAttribute('aria-label', label);
-  }
-
-  if (dom.dockOptionBtns) {
-    for (const [pos, btn] of dom.dockOptionBtns) {
-      btn.setAttribute('aria-pressed', String(pos === wt.panel.position));
-    }
   }
 
   if (dom.stageAllCheckbox) {
@@ -1695,9 +1674,6 @@ function buildResizeSplitter(
 function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
   panel: HTMLElement;
   panelCountBadge: HTMLElement;
-  dockTriggerBtn: HTMLButtonElement;
-  dockPopover: HTMLElement;
-  dockOptionBtns: Map<WorkingPanelPosition, HTMLButtonElement>;
   stageAllCheckbox: HTMLInputElement;
   stageAllText: HTMLElement;
   revertBtn: HTMLButtonElement;
@@ -1712,10 +1688,15 @@ function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
   const panel = document.createElement('section');
   panel.className = 'working-panel';
   panel.setAttribute('aria-label', 'Working Changes');
+  setContext(panel, {
+    webviewSection: 'working-changes-panel',
+    panelPosition: wt.panel.position,
+  });
 
-  // --- Panel header: title, count, dock position picker, hide button ---
+  // --- Panel header: title, count, hide button (right-click panel for Panel Position) ---
   const panelHeader = document.createElement('div');
   panelHeader.className = 'working-panel-header';
+  panelHeader.title = 'Right-click to change panel position';
 
   const headingWrap = document.createElement('div');
   headingWrap.className = 'working-panel-heading';
@@ -1729,44 +1710,6 @@ function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
   const headerControls = document.createElement('div');
   headerControls.className = 'working-panel-controls';
 
-  const dockTriggerBtn = document.createElement('button');
-  dockTriggerBtn.type = 'button';
-  dockTriggerBtn.className = 'icon-btn';
-
-  const dockPopover = document.createElement('div');
-  dockPopover.className = 'ac-popover dock-popover';
-  dockPopover.setAttribute('aria-label', 'Panel position');
-
-  const dockTitle = document.createElement('div');
-  dockTitle.className = 'popover-heading';
-  dockTitle.textContent = 'Panel Position';
-  dockPopover.appendChild(dockTitle);
-
-  const dockGrid = document.createElement('div');
-  dockGrid.className = 'dock-option-grid';
-  dockGrid.setAttribute('role', 'group');
-  dockGrid.setAttribute('aria-label', 'Choose working changes panel position');
-
-  const dockOptionBtns = new Map<WorkingPanelPosition, HTMLButtonElement>();
-  for (const pos of PANEL_POSITIONS) {
-    const optBtn = document.createElement('button');
-    optBtn.type = 'button';
-    optBtn.className = 'dock-option-btn';
-    optBtn.setAttribute('aria-pressed', String(pos === wt.panel.position));
-    optBtn.appendChild(svgIcon(DOCK_PATHS[pos], 'btn-icon'));
-    const optText = document.createElement('span');
-    optText.textContent = DOCK_LABELS[pos];
-    optBtn.appendChild(optText);
-    optBtn.addEventListener('click', () => {
-      hidePopoverEl(dockPopover);
-      vscodeApi.postMessage({ type: 'setWorkingPanelPrefs', position: pos });
-    });
-    dockOptionBtns.set(pos, optBtn);
-    dockGrid.appendChild(optBtn);
-  }
-  dockPopover.appendChild(dockGrid);
-  wireAnchoredPopover(dockTriggerBtn, dockPopover);
-
   const hideBtn = document.createElement('button');
   hideBtn.type = 'button';
   hideBtn.className = 'icon-btn';
@@ -1777,7 +1720,7 @@ function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
     vscodeApi.postMessage({ type: 'setWorkingPanelPrefs', open: false });
   });
 
-  headerControls.append(dockTriggerBtn, dockPopover, hideBtn);
+  headerControls.append(hideBtn);
   panelHeader.append(headingWrap, headerControls);
 
   // --- Action bar: Stage all checkbox, Revert, Stash, Stashes ---
@@ -1866,6 +1809,8 @@ function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
   commitTextarea.rows = 2;
   commitTextarea.placeholder = 'Commit message (Ctrl+Enter to commit)';
   commitTextarea.value = draftCommitMessages.get(wt.checkoutRoot) ?? '';
+  // Preserve native Cut/Copy/Paste context menu inside the commit message editor.
+  commitTextarea.dataset.vscodeContext = JSON.stringify({ preventDefaultContextMenuItems: false });
 
   const commitError = document.createElement('div');
   commitError.className = 'working-commit-error';
@@ -1926,9 +1871,6 @@ function buildWorkingChangesPanel(wt: GitWorkingTreeState): {
   return {
     panel,
     panelCountBadge,
-    dockTriggerBtn,
-    dockPopover,
-    dockOptionBtns,
     stageAllCheckbox,
     stageAllText,
     revertBtn,
@@ -2137,11 +2079,9 @@ function renderGitView(project: GitProjectView): {
     if (wt.panel.open) {
       const splitter = buildResizeSplitter(workspace, wt.panel.position, wt.panel.sizePct);
       const built = buildWorkingChangesPanel(wt);
+      liveDom.workingPanel = built.panel;
       liveDom.splitter = splitter;
       liveDom.panelCountBadge = built.panelCountBadge;
-      liveDom.dockTriggerBtn = built.dockTriggerBtn;
-      liveDom.dockPopover = built.dockPopover;
-      liveDom.dockOptionBtns = built.dockOptionBtns;
       liveDom.stageAllCheckbox = built.stageAllCheckbox;
       liveDom.stageAllText = built.stageAllText;
       liveDom.revertBtn = built.revertBtn;

@@ -87,6 +87,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   const usagePanel = new UsagePanelManager(agents);
 
   await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
+  await vscode.commands.executeCommand('setContext', 'agentComposer.workingPanelPosition', sidebar.panelPrefs.position);
 
   ctx.subscriptions.push(
     state,
@@ -228,6 +229,10 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   );
   register('agentComposer.copyCommitHash', (arg?: unknown) => copyCommitHashCommand(arg));
   register('agentComposer.copyCommitMessage', (arg?: unknown) => copyCommitMessageCommand(arg));
+  register('agentComposer.dockWorkingPanelTop', () => sidebar.setWorkingPanelPrefs({ position: 'top' }));
+  register('agentComposer.dockWorkingPanelBottom', () => sidebar.setWorkingPanelPrefs({ position: 'bottom' }));
+  register('agentComposer.dockWorkingPanelLeft', () => sidebar.setWorkingPanelPrefs({ position: 'left' }));
+  register('agentComposer.dockWorkingPanelRight', () => sidebar.setWorkingPanelPrefs({ position: 'right' }));
   register('agentComposer.openProjectWindow', (arg?: unknown) =>
     openProjectWindowCommand({ projects, agents, context }, arg),
   );

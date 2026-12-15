@@ -927,19 +927,25 @@ test('Git Tree Working Changes panel: dock/resize prefs, staging checkboxes, rev
     assert.equal(tree.workingTree.files.length, 0);
     assert.equal(tree.workingTree.pushStatus.aheadCount, 0);
 
-    // 1. Panel docking position, clamped size percentage, and hide/show toggle
-    await api.sidebar.setWorkingPanelPrefs({ position: 'right', sizePct: 55 });
+    // 1. Panel docking position via context-menu commands, clamped size percentage, and hide/show toggle
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelRight');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 55 });
     tree = api.sidebar.buildState().gitProject?.commitGraph;
     assert.equal(tree?.workingTree?.panel.position, 'right');
     assert.equal(tree?.workingTree?.panel.sizePct, 55);
 
-    await api.sidebar.setWorkingPanelPrefs({ position: 'top', sizePct: 99, open: false });
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelLeft');
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.panel.position, 'left');
+
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelTop');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 99, open: false });
     tree = api.sidebar.buildState().gitProject?.commitGraph;
     assert.equal(tree?.workingTree?.panel.position, 'top');
     assert.equal(tree?.workingTree?.panel.sizePct, 75, 'Clamps sizePct to max 75%');
     assert.equal(tree?.workingTree?.panel.open, false);
 
-    await api.sidebar.setWorkingPanelPrefs({ position: 'bottom', sizePct: 42, open: true });
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelBottom');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 42, open: true });
 
     // 2. Working tree lists modified + untracked files; stage/unstage toggles update stagedCount
     fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');

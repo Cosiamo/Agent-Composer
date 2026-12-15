@@ -1463,34 +1463,6 @@ button:focus-visible {
   margin-block-end: 5px;
 }
 
-.dock-option-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(84px, 1fr));
-  gap: 4px;
-}
-
-.dock-option-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-block-size: 28px;
-  padding: 3px 8px;
-  border-radius: 3px;
-  border: 1px solid var(--vscode-widget-border, transparent);
-  font-size: 0.86em;
-}
-
-.dock-option-btn:hover {
-  background: var(--vscode-list-hoverBackground);
-}
-
-.dock-option-btn[aria-pressed='true'] {
-  background: var(--vscode-list-activeSelectionBackground, var(--vscode-toolbar-hoverBackground));
-  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  border-color: var(--vscode-focusBorder);
-  font-weight: 600;
-}
-
 .stashes-popover {
   min-inline-size: 220px;
 }

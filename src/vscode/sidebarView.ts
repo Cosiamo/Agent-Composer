@@ -142,6 +142,8 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     | undefined;
   private commitGraphLoading = false;
   private commitGraphSeq = 0;
+  private commitGraphRefreshing: Promise<void> | undefined;
+  private commitGraphAgain = false;
   private workingTreeCache:
     | {
         checkoutRoot: string;
@@ -154,6 +156,10 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     | undefined;
   private workingTreeLoading = false;
   private workingTreeSeq = 0;
+  private workingTreeRefreshing: Promise<void> | undefined;
+  private workingTreeAgain = false;
+  private workingTreeAgainSilent = true;
+  private disposed = false;
   private workingPanelPrefs: GitWorkingPanelPrefs;
   private readonly externalLimits = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -248,6 +254,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       next.sizePct !== this.workingPanelPrefs.sizePct ||
       next.open !== this.workingPanelPrefs.open;
     this.workingPanelPrefs = next;
+    await vscode.commands.executeCommand('setContext', 'agentComposer.workingPanelPosition', next.position);
     if (changed && this.storage) {
       await this.storage.update(WORKING_PANEL_PREFS_KEY, next);
     }
@@ -340,8 +347,32 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     await Promise.all([this.refreshCommitGraph(), this.refreshWorkingTree()]);
   }
 
-  /** Refreshes the commit graph for the currently selected repository when viewing Git Tree. */
-  async refreshCommitGraph(): Promise<void> {
+  /** Refreshes the commit graph for the currently selected repository when viewing Git Tree (coalesced). */
+  refreshCommitGraph(): Promise<void> {
+    if (this.disposed || this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) {
+      return Promise.resolve();
+    }
+    this.commitGraphAgain = true;
+    if (!this.commitGraphRefreshing) {
+      this.commitGraphRefreshing = (async () => {
+        do {
+          this.commitGraphAgain = false;
+          await this.runCommitGraphRefresh();
+        } while (
+          this.commitGraphAgain &&
+          !this.disposed &&
+          this.viewMode === 'git' &&
+          this.gitSubView === 'tree' &&
+          !!this.selectedGitMainRoot
+        );
+      })().finally(() => {
+        this.commitGraphRefreshing = undefined;
+      });
+    }
+    return this.commitGraphRefreshing;
+  }
+
+  private async runCommitGraphRefresh(): Promise<void> {
     if (this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) return;
     const mainRoot = this.selectedGitMainRoot;
     const checkoutRoot = this.activeCheckoutRoot() ?? mainRoot;
@@ -352,8 +383,10 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     try {
       const page = await listCommitLog(checkoutRoot, { scope, limit });
       if (
+        this.disposed ||
         seq !== this.commitGraphSeq ||
         this.viewMode !== 'git' ||
+        this.gitSubView !== 'tree' ||
         !this.selectedGitMainRoot ||
         !samePath(this.selectedGitMainRoot, mainRoot)
       ) {
@@ -388,7 +421,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         hasMore: page.hasMore,
       };
     } catch (err) {
-      if (seq !== this.commitGraphSeq) return;
+      if (this.disposed || seq !== this.commitGraphSeq) return;
       this.commitGraphCache = {
         mainRoot,
         checkoutRoot,
@@ -399,23 +432,52 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         error: (err as Error).message,
       };
     } finally {
-      if (seq === this.commitGraphSeq) {
+      if (!this.disposed && seq === this.commitGraphSeq) {
         this.commitGraphLoading = false;
         this.pushState();
       }
     }
   }
 
-  /** Refreshes changed files, saved stashes, and ahead/push counts for the active Git Tree checkout. */
-  async refreshWorkingTree(opts: { silentIfUnchanged?: boolean } = {}): Promise<void> {
+  /** Refreshes changed files, saved stashes, and ahead/push counts for the active Git Tree checkout (coalesced). */
+  refreshWorkingTree(opts: { silentIfUnchanged?: boolean } = {}): Promise<void> {
+    if (this.disposed || this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) {
+      return Promise.resolve();
+    }
+    this.workingTreeAgain = true;
+    if (!opts.silentIfUnchanged) {
+      this.workingTreeAgainSilent = false;
+    }
+    if (!this.workingTreeRefreshing) {
+      this.workingTreeRefreshing = (async () => {
+        do {
+          this.workingTreeAgain = false;
+          const silent = this.workingTreeAgainSilent;
+          this.workingTreeAgainSilent = true;
+          await this.runWorkingTreeRefresh(silent);
+        } while (
+          this.workingTreeAgain &&
+          !this.disposed &&
+          this.viewMode === 'git' &&
+          this.gitSubView === 'tree' &&
+          !!this.selectedGitMainRoot
+        );
+      })().finally(() => {
+        this.workingTreeRefreshing = undefined;
+      });
+    }
+    return this.workingTreeRefreshing;
+  }
+
+  private async runWorkingTreeRefresh(silentIfUnchanged: boolean): Promise<void> {
     if (this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) return;
     const checkoutRoot = this.activeCheckoutRoot() ?? this.selectedGitMainRoot;
     const seq = ++this.workingTreeSeq;
     const prevSerialized =
-      opts.silentIfUnchanged && this.workingTreeCache && samePath(this.workingTreeCache.checkoutRoot, checkoutRoot)
+      silentIfUnchanged && this.workingTreeCache && samePath(this.workingTreeCache.checkoutRoot, checkoutRoot)
         ? JSON.stringify(this.workingTreeCache)
         : undefined;
-    if (!opts.silentIfUnchanged) {
+    if (!silentIfUnchanged) {
       this.workingTreeLoading = true;
     }
     try {
@@ -425,6 +487,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         getPushStatus(checkoutRoot),
       ]);
       if (
+        this.disposed ||
         seq !== this.workingTreeSeq ||
         this.viewMode !== 'git' ||
         this.gitSubView !== 'tree' ||
@@ -452,7 +515,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       }
       this.pushState();
     } catch (err) {
-      if (seq !== this.workingTreeSeq) return;
+      if (this.disposed || seq !== this.workingTreeSeq) return;
       const checkoutProject = this.projects.findByRoot(checkoutRoot);
       const nextCache = {
         checkoutRoot,
@@ -904,6 +967,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
   }
 
   dispose(): void {
+    this.disposed = true;
     this.disposables.forEach((d) => d.dispose());
   }
 }
