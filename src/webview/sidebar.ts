@@ -109,13 +109,23 @@ function renderAgentRow(agent: AgentItemView, project: AgentProjectView): HTMLLI
   const li = document.createElement('li');
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = `agent-row${agent.open ? '' : ' is-stopped'}`;
+  const classes = ['agent-row'];
+  if (!agent.open) classes.push('is-stopped');
+  if (agent.previousBranchNotice) classes.push('has-branch-notice');
+  btn.className = classes.join(' ');
   const branchText = agent.branch ?? (agent.detachedHead ? 'Detached HEAD' : '');
   const actionHint = agent.open ? 'Show tab' : 'Resume closed agent';
+  const noticePart = agent.previousBranchNotice ? `. ${agent.previousBranchNotice}` : '';
   btn.setAttribute(
     'aria-label',
-    `${agent.summary}, ${agent.harnessName}, ${agent.statusLabel}${branchText ? `, ${branchText}` : ''}. ${actionHint}`,
+    `${agent.summary}, ${agent.harnessName}, ${agent.statusLabel}${branchText ? `, ${branchText}` : ''}${noticePart}. ${actionHint}`,
   );
+  const tooltipLines = [
+    agent.summary,
+    `${agent.harnessName} · ${agent.statusLabel} · ${agent.lastActiveLabel}`,
+    ...(agent.previousBranchNotice ? [agent.previousBranchNotice] : []),
+  ];
+  btn.title = tooltipLines.join('\n');
   setContext(btn, {
     webviewSection: agent.open ? 'agent-running' : 'agent-stopped',
     agentId: agent.id,
@@ -134,6 +144,12 @@ function renderAgentRow(agent: AgentItemView, project: AgentProjectView): HTMLLI
   img.height = 16;
   img.alt = '';
 
+  const body = document.createElement('span');
+  body.className = 'agent-body';
+
+  const mainLine = document.createElement('span');
+  mainLine.className = 'agent-main-line';
+
   const summary = document.createElement('span');
   summary.className = 'agent-summary';
   summary.textContent = agent.summary;
@@ -148,7 +164,21 @@ function renderAgentRow(agent: AgentItemView, project: AgentProjectView): HTMLLI
   statusSpan.textContent = agent.statusLabel;
   meta.appendChild(statusSpan);
 
-  btn.append(img, summary, meta);
+  mainLine.append(summary, meta);
+  body.appendChild(mainLine);
+
+  if (agent.previousBranchNotice) {
+    const notice = document.createElement('span');
+    notice.className = 'agent-branch-notice';
+    notice.appendChild(svgIcon(BRANCH_PATH, 'branch-notice-icon'));
+    const noticeText = document.createElement('span');
+    noticeText.className = 'agent-branch-notice-text';
+    noticeText.textContent = agent.previousBranchNotice;
+    notice.appendChild(noticeText);
+    body.appendChild(notice);
+  }
+
+  btn.append(img, body);
   li.appendChild(btn);
   return li;
 }
@@ -232,7 +262,7 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
     const ul = document.createElement('ul');
     ul.id = listId;
     ul.className = 'agent-list';
-    if (project.agents.length === 0) {
+    if (project.agents.length === 0 && project.hiddenSessionCount === 0) {
       const emptyLi = document.createElement('li');
       emptyLi.className = 'empty-agents-row';
       const label = document.createElement('span');
@@ -247,6 +277,23 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
     } else {
       for (const agent of project.agents) {
         ul.appendChild(renderAgentRow(agent, project));
+      }
+      if (project.hiddenSessionCount > 0) {
+        const moreLi = document.createElement('li');
+        moreLi.className = 'show-older-row';
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'show-older-btn';
+        moreBtn.textContent = `Show older sessions… (${project.hiddenSessionCount} more)`;
+        moreBtn.setAttribute(
+          'aria-label',
+          `Show older sessions for ${project.name} (${project.hiddenSessionCount} more)`,
+        );
+        moreBtn.addEventListener('click', () => {
+          vscodeApi.postMessage({ type: 'showOlderSessions', projectId: project.id });
+        });
+        moreLi.appendChild(moreBtn);
+        ul.appendChild(moreLi);
       }
     }
     li.appendChild(ul);

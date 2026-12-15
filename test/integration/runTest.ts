@@ -70,6 +70,10 @@ async function main(): Promise<void> {
   git(repo, 'branch', '-D', 'feature/remote-only');
 
   const mockCli = writeMockHarness(work);
+  const claudeHome = path.join(work, 'claude-home');
+  const codexHome = path.join(work, 'codex-home');
+  fs.mkdirSync(claudeHome, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
   const userData = path.join(work, 'user-data');
   fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
   fs.writeFileSync(
@@ -103,7 +107,14 @@ async function main(): Promise<void> {
         '--skip-welcome',
         '--skip-release-notes',
       ],
-      extensionTestsEnv: { AC_TEST_REPO: repo, AC_TEST_WORK: work },
+      extensionTestsEnv: {
+        AC_TEST_REPO: repo,
+        AC_TEST_WORK: work,
+        CLAUDE_CONFIG_DIR: claudeHome,
+        CODEX_HOME: codexHome,
+        AC_TEST_CLAUDE_HOME: claudeHome,
+        AC_TEST_CODEX_HOME: codexHome,
+      },
     });
   } finally {
     try {

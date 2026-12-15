@@ -13,8 +13,12 @@ export interface AgentItemView {
   statusLabel: string;
   /** True when the agent terminal tab is running; false when closed/stopped (grayed out, resumable). */
   open: boolean;
+  /** True when discovered on disk from a standalone CLI session rather than created inside Agent Composer. */
+  external?: boolean;
   branch?: string;
   detachedHead?: boolean;
+  /** Shown when a closed session was previously on a different branch than the project's current branch. */
+  previousBranchNotice?: string;
   cwd: string;
   worktree: boolean;
   iconUri: string;
@@ -32,6 +36,8 @@ export interface AgentProjectView {
   detachedHead?: boolean;
   diff?: DiffStats;
   agents: AgentItemView[];
+  /** Number of additional older discovered sessions available behind "Show older sessions…". */
+  hiddenSessionCount: number;
 }
 
 export interface GitBranchFolderView {
@@ -86,5 +92,6 @@ export type WebviewToExtensionMessage =
   | { type: 'newAgent'; projectId?: string }
   | { type: 'openDiff'; projectId: string }
   | { type: 'activateAgent'; agentId: string }
+  | { type: 'showOlderSessions'; projectId: string }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string };

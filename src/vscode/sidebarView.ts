@@ -3,9 +3,11 @@ import * as vscode from 'vscode';
 import type { AgentStatus } from '../types';
 import { buildBranchTree } from '../core/branchTree';
 import { HARNESS_ICON_DIR, harnessIconFile, type IconTheme } from '../core/harnessIcons';
+import { DEFAULT_VISIBLE_EXTERNAL_SESSIONS, previousBranchNotice } from '../core/sessionDiscovery';
 import { timeAgo } from '../core/sessions';
 import { STATUS_LABELS } from '../core/status';
 import type {
+  AgentItemView,
   AgentProjectView,
   GitProjectView,
   SidebarState,
@@ -34,6 +36,7 @@ function currentIconTheme(): IconTheme {
 export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private viewMode: ViewMode;
+  private readonly externalLimits = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -61,6 +64,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.viewMode = mode;
     if (this.view) this.view.title = VIEW_TITLES[mode];
     await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', mode);
+    this.pushState();
+  }
+
+  /** Expands the number of visible discovered external sessions for one project by 10. */
+  showOlderSessions(projectId: string): void {
+    const current = this.externalLimits.get(projectId) ?? DEFAULT_VISIBLE_EXTERNAL_SESSIONS;
+    this.externalLimits.set(projectId, current + DEFAULT_VISIBLE_EXTERNAL_SESSIONS);
     this.pushState();
   }
 
@@ -93,12 +103,23 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
       return webview ? webview.asWebviewUri(fileUri).toString() : fileUri.toString();
     };
 
-    const agentProjects: AgentProjectView[] = this.projects.list().map((p) => {
-      const agents = this.agents.listForProject(p.id).map((a) => {
+    const currentProjects = this.projects.list();
+    const projectIds = new Set(currentProjects.map((p) => p.id));
+    for (const id of [...this.externalLimits.keys()]) {
+      if (!projectIds.has(id)) this.externalLimits.delete(id);
+    }
+
+    const agentProjects: AgentProjectView[] = currentProjects.map((p) => {
+      const managed = this.agents.listForProject(p.id);
+      const openManaged: Array<{ sortTime: number; view: AgentItemView }> = [];
+      const closedItems: Array<{ sortTime: number; view: AgentItemView }> = [];
+
+      for (const a of managed) {
         const open = this.agents.isOpen(a.id);
         const status: AgentStatus = open ? a.status : 'stopped';
         const summary = this.agents.summaryFor(a);
-        return {
+        const sortTime = a.lastActiveAt ?? a.createdAt;
+        const view: AgentItemView = {
           id: a.id,
           harness: a.harness,
           harnessName: HARNESS_NAMES[a.harness],
@@ -109,12 +130,48 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
           open,
           branch: a.branch,
           detachedHead: a.detachedHead,
+          ...(!open ? { previousBranchNotice: previousBranchNotice(a.branch, p) } : {}),
           cwd: a.cwd,
           worktree: a.worktree,
           iconUri: iconUriFor(a.harness, status),
-          lastActiveLabel: timeAgo(a.lastActiveAt ?? a.createdAt),
+          lastActiveLabel: timeAgo(sortTime),
         };
-      });
+        if (open) openManaged.push({ sortTime, view });
+        else closedItems.push({ sortTime, view });
+      }
+
+      const allDiscovered = this.agents.listDiscoveredForProject(p.id);
+      const limit = this.externalLimits.get(p.id) ?? DEFAULT_VISIBLE_EXTERNAL_SESSIONS;
+      const shownDiscovered = allDiscovered.slice(0, limit);
+      const hiddenSessionCount = Math.max(0, allDiscovered.length - shownDiscovered.length);
+
+      for (const d of shownDiscovered) {
+        closedItems.push({
+          sortTime: d.modified,
+          view: {
+            id: d.agentId,
+            harness: d.harness,
+            harnessName: HARNESS_NAMES[d.harness],
+            summary: d.title,
+            hasConversationSummary: true,
+            status: 'stopped',
+            statusLabel: STATUS_LABELS.stopped,
+            open: false,
+            external: true,
+            branch: d.branch,
+            previousBranchNotice: previousBranchNotice(d.branch, p),
+            cwd: d.cwd,
+            worktree: p.isWorktree,
+            iconUri: iconUriFor(d.harness, 'stopped'),
+            lastActiveLabel: timeAgo(d.modified),
+          },
+        });
+      }
+
+      openManaged.sort((a, b) => b.sortTime - a.sortTime);
+      closedItems.sort((a, b) => b.sortTime - a.sortTime);
+      const agents = [...openManaged.map((x) => x.view), ...closedItems.map((x) => x.view)];
+
       return {
         id: p.id,
         root: p.root,
@@ -126,6 +183,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         detachedHead: p.detachedHead,
         diff: this.projects.diffFor(p.id),
         agents,
+        hiddenSessionCount,
       };
     });
 
@@ -175,6 +233,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         break;
       case 'activateAgent':
         await vscode.commands.executeCommand('agentComposer.resumeAgent', msg.agentId);
+        break;
+      case 'showOlderSessions':
+        this.showOlderSessions(msg.projectId);
         break;
       case 'openAgentOnBranch':
         await vscode.commands.executeCommand('agentComposer.openAgentOnBranch', {

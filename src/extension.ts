@@ -67,12 +67,16 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   const state = new WindowState(windowId);
   const context = new ContextService(windowId, state, registry);
   const projects = new ProjectManager(ctx.workspaceState);
-  const agents = new AgentManager(ctx, {
-    get port() {
-      return server.port;
+  const agents = new AgentManager(
+    ctx,
+    {
+      get port() {
+        return server.port;
+      },
+      token,
     },
-    token,
-  });
+    { getProjects: () => projects.list() },
+  );
 
   // Default to Agent View; remember last view mode globally.
   const savedMode = ctx.globalState.get<ViewMode>(VIEW_MODE_KEY);
@@ -85,6 +89,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   ctx.subscriptions.push(
     state,
     projects,
+    projects.onDidChange(() => {
+      void agents.refreshDiscovered(projects.list());
+    }),
     agents,
     sidebar,
     usagePanel,
@@ -188,7 +195,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   );
   register('agentComposer.openAgentFolder', async (arg?: unknown) => {
     const id = await resolveAgentId(agents, arg, 'Agent whose folder to open');
-    const agent = id ? agents.get(id) : undefined;
+    const agent = id ? agents.getInspectable(id) : undefined;
     if (agent) await openFolderWindow(agent.cwd, context);
   });
   register('agentComposer.checkoutBranch', (arg?: unknown) =>
@@ -212,13 +219,15 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   register('agentComposer.refresh', async () => {
     await Promise.all([
       projects.refreshGit(),
-      agents.refreshBranches(agents.list().map((a) => a.id)),
+      agents.refreshBranches(),
       agents.refreshTitles(),
+      agents.refreshDiscovered(projects.list()),
     ]);
     sidebar.pushState();
   });
 
   await Promise.all([projects.refreshGit(), agents.restore()]);
+  await agents.refreshDiscovered(projects.list());
   sidebar.updateBadge();
   sidebar.pushState();
 

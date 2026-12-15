@@ -233,6 +233,16 @@ button:focus-visible {
   border-radius: 2px;
 }
 
+.agent-row.has-branch-notice {
+  align-items: flex-start;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.agent-row.has-branch-notice .agent-logo {
+  margin-top: 1px;
+}
+
 .agent-row:hover {
   background: var(--vscode-list-hoverBackground);
 }
@@ -244,7 +254,47 @@ button:focus-visible {
   display: block;
 }
 
+.agent-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-main-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .agent-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-branch-notice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.8em;
+  line-height: 1.25;
+  color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
+}
+
+.branch-notice-icon {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  opacity: 0.9;
+}
+
+.agent-branch-notice-text {
   flex: 1 1 auto;
   min-width: 0;
   white-space: nowrap;
@@ -277,16 +327,35 @@ button:focus-visible {
 
 /* Closed (resumable) agents: clearly grayed out */
 .agent-row.is-stopped {
-  opacity: 0.55;
+  opacity: 0.58;
   color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
 }
 
-.agent-row.is-stopped:hover {
-  opacity: 0.82;
+.agent-row.is-stopped:is(:hover, :focus-visible) {
+  opacity: 0.88;
 }
 
 .agent-row.is-stopped .agent-summary {
   font-style: italic;
+}
+
+.show-older-row {
+  padding-top: 2px;
+}
+
+.show-older-btn {
+  width: 100%;
+  min-block-size: 24px;
+  padding: 2px 8px 2px 24px;
+  border-radius: 2px;
+  font-size: 0.86em;
+  color: var(--vscode-textLink-foreground);
+}
+
+.show-older-btn:hover {
+  background: var(--vscode-list-hoverBackground);
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
 }
 
 .empty-agents-row {
