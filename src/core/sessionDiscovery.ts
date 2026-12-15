@@ -1,10 +1,21 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { HarnessId } from '../types';
+import {
+  parseAntigravityAnnotation,
+  parseJetboxSummariesProto,
+  readAntigravityConversationDbMeta,
+  readAntigravitySummariesDb,
+  workspaceUriToPath,
+  type AntigravityAnnotation,
+  type AntigravitySummaryEntry,
+} from './antigravitySessions';
 import { isInside, normPath } from './paths';
 import {
   claudeProjectDir,
   codexNames,
+  oneLine,
+  readAntigravitySession,
   readClaudeSession,
   readCodexHead,
   readCodexSession,
@@ -17,6 +28,7 @@ export const DEFAULT_VISIBLE_EXTERNAL_SESSIONS = 10;
 
 const CONCURRENCY = 16;
 const UUID_JSONL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
+const ANTIGRAVITY_CONV_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(db|pb)$/i;
 
 export interface DiscoveryProject {
   id: string;
@@ -135,9 +147,28 @@ interface CodexCacheEntry {
   session?: SavedSession;
 }
 
+interface AntigravityConvCacheEntry {
+  stamp: string;
+  summary?: AntigravitySummaryEntry;
+}
+
+interface AntigravityAnnotationCacheEntry {
+  size: number;
+  mtime: number;
+  annotation: AntigravityAnnotation;
+}
+
+interface AntigravityTranscriptCacheEntry {
+  file: string;
+  size: number;
+  mtime: number;
+  title?: string;
+}
+
 /**
- * Discovers resumable Claude Code and Codex CLI sessions on disk for associated projects.
- * Caches per-file metadata keyed by `(size, mtimeMs)` so repeated refreshes avoid re-parsing unchanged logs.
+ * Discovers resumable Claude Code, Codex, and Antigravity CLI sessions on disk for associated projects.
+ * Caches per-file and index metadata keyed by `(size, mtimeMs)` (including SQLite WAL files) so repeated
+ * refreshes avoid re-parsing unchanged logs and databases.
  */
 export class SessionDiscovery {
   private readonly claudeCache = new Map<string, ClaudeCacheEntry>();
@@ -145,6 +176,14 @@ export class SessionDiscovery {
   private codexIndexStamp: string | undefined;
   private codexNamesVersion = 0;
   private cachedCodexNames = new Map<string, string>();
+  private agyDbStamp: string | undefined;
+  private agyDbOk = false;
+  private agyDbSummaries = new Map<string, AntigravitySummaryEntry>();
+  private agyProtoStamp: string | undefined;
+  private agyProtoSummaries = new Map<string, AntigravitySummaryEntry>();
+  private readonly agyConvCache = new Map<string, AntigravityConvCacheEntry>();
+  private readonly agyAnnotationCache = new Map<string, AntigravityAnnotationCacheEntry>();
+  private readonly agyTranscriptCache = new Map<string, AntigravityTranscriptCacheEntry>();
 
   constructor(private readonly homes: SessionHomes) {}
 
@@ -153,14 +192,15 @@ export class SessionDiscovery {
     for (const p of projects) byProject.set(p.id, []);
     if (projects.length === 0) return byProject;
 
-    const [claudeSessions, codexSessions] = await Promise.all([
+    const [claudeSessions, codexSessions, antigravitySessions] = await Promise.all([
       this.scanClaude(projects),
       this.scanCodex(projects),
+      this.scanAntigravity(projects),
     ]);
 
     // Deduplicate by (harness, sessionId), keeping the most recently modified transcript if duplicates exist.
     const deduped = new Map<string, DiscoveredSession>();
-    for (const s of [...claudeSessions, ...codexSessions]) {
+    for (const s of [...claudeSessions, ...codexSessions, ...antigravitySessions]) {
       const project = matchProjectForCwd(s.cwd, projects);
       if (!project) continue;
       const key = sessionKey(s.harness, s.id);
@@ -303,6 +343,206 @@ export class SessionDiscovery {
         session: parsed,
       });
       return parsed;
+    });
+
+    return sessions.filter((s): s is SavedSession => !!s);
+  }
+
+  private async refreshAntigravityDbSummaries(): Promise<boolean> {
+    const dbPath = path.join(this.homes.antigravity, 'conversation_summaries.db');
+    const [dbStat, walStat] = await Promise.all([safeStat(dbPath), safeStat(`${dbPath}-wal`)]);
+    if (!dbStat?.isFile()) {
+      this.agyDbStamp = undefined;
+      this.agyDbOk = false;
+      this.agyDbSummaries = new Map();
+      return false;
+    }
+    const stamp = `${dbStat.size}:${dbStat.mtimeMs}|${walStat?.isFile() ? `${walStat.size}:${walStat.mtimeMs}` : 'none'}`;
+    if (stamp !== this.agyDbStamp) {
+      this.agyDbStamp = stamp;
+      const res = readAntigravitySummariesDb(dbPath);
+      this.agyDbOk = res.ok;
+      this.agyDbSummaries = res.summaries;
+    }
+    return this.agyDbOk;
+  }
+
+  private async refreshAntigravityProtoSummaries(): Promise<Map<string, AntigravitySummaryEntry>> {
+    const protoPath = path.join(this.homes.antigravity, 'jetbox_summaries_proto.pb');
+    const stat = await safeStat(protoPath);
+    if (!stat?.isFile()) {
+      this.agyProtoStamp = undefined;
+      this.agyProtoSummaries = new Map();
+      return this.agyProtoSummaries;
+    }
+    const stamp = `${stat.size}:${stat.mtimeMs}`;
+    if (stamp !== this.agyProtoStamp) {
+      this.agyProtoStamp = stamp;
+      try {
+        const buf = await fs.promises.readFile(protoPath);
+        this.agyProtoSummaries = parseJetboxSummariesProto(buf);
+      } catch {
+        this.agyProtoSummaries = new Map();
+      }
+    }
+    return this.agyProtoSummaries;
+  }
+
+  private async readCachedAntigravityAnnotation(id: string): Promise<AntigravityAnnotation | undefined> {
+    const file = path.join(this.homes.antigravity, 'annotations', `${id}.pbtxt`);
+    const stat = await safeStat(file);
+    if (!stat?.isFile()) {
+      this.agyAnnotationCache.delete(id);
+      return undefined;
+    }
+    const prev = this.agyAnnotationCache.get(id);
+    if (prev && prev.size === stat.size && prev.mtime === stat.mtimeMs) return prev.annotation;
+    try {
+      const text = await fs.promises.readFile(file, 'utf8');
+      const annotation = parseAntigravityAnnotation(text);
+      this.agyAnnotationCache.set(id, { size: stat.size, mtime: stat.mtimeMs, annotation });
+      return annotation;
+    } catch {
+      this.agyAnnotationCache.delete(id);
+      return undefined;
+    }
+  }
+
+  private async readCachedAntigravityTranscriptTitle(id: string, cwd: string): Promise<string | undefined> {
+    const logsDir = path.join(this.homes.antigravity, 'brain', id, '.system_generated', 'logs');
+    for (const name of ['transcript.jsonl', 'transcript_full.jsonl']) {
+      const file = path.join(logsDir, name);
+      const stat = await safeStat(file);
+      if (!stat?.isFile()) continue;
+      const prev = this.agyTranscriptCache.get(id);
+      if (prev && prev.file === file && prev.size === stat.size && prev.mtime === stat.mtimeMs) return prev.title;
+      const parsed = await readAntigravitySession(file, { id, cwd }).catch(() => undefined);
+      this.agyTranscriptCache.set(id, { file, size: stat.size, mtime: stat.mtimeMs, title: parsed?.title });
+      return parsed?.title;
+    }
+    this.agyTranscriptCache.delete(id);
+    return undefined;
+  }
+
+  private async scanAntigravity(projects: readonly DiscoveryProject[]): Promise<SavedSession[]> {
+    const convDir = path.join(this.homes.antigravity, 'conversations');
+    const entries = await listDir(convDir);
+    const backingFiles = new Map<string, { file: string; kind: 'db' | 'pb' }>();
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const match = ANTIGRAVITY_CONV_FILE.exec(entry.name);
+      if (!match) continue;
+      const id = match[1].toLowerCase();
+      const kind = match[2].toLowerCase() as 'db' | 'pb';
+      const existing = backingFiles.get(id);
+      if (!existing || (existing.kind === 'pb' && kind === 'db')) {
+        backingFiles.set(id, { file: path.join(convDir, entry.name), kind });
+      }
+    }
+
+    if (backingFiles.size === 0) {
+      this.agyConvCache.clear();
+      this.agyAnnotationCache.clear();
+      this.agyTranscriptCache.clear();
+      return [];
+    }
+
+    for (const id of [...this.agyConvCache.keys()]) {
+      if (!backingFiles.has(id)) this.agyConvCache.delete(id);
+    }
+    for (const id of [...this.agyAnnotationCache.keys()]) {
+      if (!backingFiles.has(id)) this.agyAnnotationCache.delete(id);
+    }
+    for (const id of [...this.agyTranscriptCache.keys()]) {
+      if (!backingFiles.has(id)) this.agyTranscriptCache.delete(id);
+    }
+
+    const dbOk = await this.refreshAntigravityDbSummaries();
+    const primarySummaries = dbOk ? this.agyDbSummaries : await this.refreshAntigravityProtoSummaries();
+    let protoFallback: Map<string, AntigravitySummaryEntry> | undefined = dbOk ? undefined : primarySummaries;
+    const loadProtoFallback = async () => {
+      protoFallback ??= await this.refreshAntigravityProtoSummaries();
+      return protoFallback;
+    };
+
+    const homeBase = path.basename(this.homes.antigravity).toLowerCase();
+
+    const sessions = await mapConcurrent(
+      [...backingFiles.entries()],
+      CONCURRENCY,
+      async ([id, backing]): Promise<SavedSession | undefined> => {
+      let summary = primarySummaries.get(id);
+      let backingMtime: number | undefined;
+
+      if (!summary && dbOk) {
+        summary = (await loadProtoFallback()).get(id);
+      }
+
+      if (!summary && backing.kind === 'db') {
+        const [fileStat, walStat] = await Promise.all([safeStat(backing.file), safeStat(`${backing.file}-wal`)]);
+        if (!fileStat?.isFile()) {
+          this.agyConvCache.delete(id);
+          return undefined;
+        }
+        backingMtime = Math.max(fileStat.mtimeMs, walStat?.isFile() ? walStat.mtimeMs : 0);
+        const stamp = `${fileStat.size}:${fileStat.mtimeMs}|${walStat?.isFile() ? `${walStat.size}:${walStat.mtimeMs}` : 'none'}`;
+        const prev = this.agyConvCache.get(id);
+        if (prev && prev.stamp === stamp) {
+          summary = prev.summary;
+        } else {
+          summary = readAntigravityConversationDbMeta(id, backing.file);
+          this.agyConvCache.set(id, { stamp, summary });
+        }
+      }
+
+      if (!summary || summary.isSubagent || summary.stepCount === 0) return undefined;
+      if (summary.appDataDir && summary.appDataDir.toLowerCase() === 'antigravity' && homeBase !== 'antigravity') {
+        return undefined;
+      }
+
+      let matchedCwd: string | undefined;
+      let matchedRootLen = -1;
+      for (const uri of summary.workspaceUris) {
+        const cwd = workspaceUriToPath(uri);
+        if (!cwd) continue;
+        const project = matchProjectForCwd(cwd, projects);
+        if (!project) continue;
+        const rootLen = normPath(project.root).length;
+        if (rootLen > matchedRootLen) {
+          matchedCwd = cwd;
+          matchedRootLen = rootLen;
+        }
+      }
+      if (!matchedCwd) return undefined;
+
+      const annotation = await this.readCachedAntigravityAnnotation(id);
+      if (annotation?.archived) return undefined;
+
+      const title =
+        annotation?.title ||
+        summary.title ||
+        summary.preview ||
+        (await this.readCachedAntigravityTranscriptTitle(id, matchedCwd));
+      if (!title) return undefined;
+
+      let modified = summary.modified;
+      if (modified === undefined) {
+        if (backingMtime === undefined) {
+          const [fileStat, walStat] = await Promise.all([safeStat(backing.file), safeStat(`${backing.file}-wal`)]);
+          if (!fileStat?.isFile()) return undefined;
+          backingMtime = Math.max(fileStat.mtimeMs, walStat?.isFile() ? walStat.mtimeMs : 0);
+        }
+        modified = backingMtime;
+      }
+
+      return {
+        harness: 'antigravity' as const,
+        id,
+        cwd: matchedCwd,
+        title: oneLine(title),
+        ...(annotation?.title ? { name: oneLine(annotation.title) } : {}),
+        modified,
+      };
     });
 
     return sessions.filter((s): s is SavedSession => !!s);
