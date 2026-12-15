@@ -3,7 +3,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { currentBranch } from '../../../src/core/git';
-import { closeAgentCommand, copyAgentOutputCommand, resumeAgentCommand, viewAgentUsageCommand } from '../../../src/vscode/commands/agentActions';
+import { claudeProjectDir } from '../../../src/core/sessions';
+import { externalAgentId } from '../../../src/core/sessionDiscovery';
+import {
+  closeAgentCommand,
+  copyAgentOutputCommand,
+  removeAgentCommand,
+  resumeAgentCommand,
+  viewAgentUsageCommand,
+} from '../../../src/vscode/commands/agentActions';
 import { openUncommittedChanges } from '../../../src/vscode/commands/diff';
 import { startAgent } from '../../../src/vscode/commands/newAgent';
 import { removeProjectFlow } from '../../../src/vscode/commands/projects';
@@ -259,5 +267,199 @@ test('supports topic summary hooks, live usage view, copy output, graceful /exit
   // Clean up
   await api.agents.remove(agent.id);
   await api.agents.remove(claudeAgent.id);
+  await api.projects.remove(project.id);
+});
+
+test('discovers external Claude Code and Codex sessions, paginates 10 with show older, notifies on branch mismatch, dismisses without deleting, and resumes in VS Code', async () => {
+  const api = await getApi();
+  const repo = process.env.AC_TEST_REPO!;
+  const work = process.env.AC_TEST_WORK!;
+  const claudeHome = process.env.AC_TEST_CLAUDE_HOME!;
+  const codexHome = process.env.AC_TEST_CODEX_HOME!;
+  const otherRepo = path.join(work, 'unrelated-repo');
+  const repoSrc = path.join(repo, 'src');
+
+  const uuid = (n: number) => `20000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const jsonl = (entries: object[]) => entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  const now = Date.now();
+
+  const writeClaudeFile = (cwd: string, sid: string, entries: object[], ageMs: number): string => {
+    const dir = path.join(claudeHome, 'projects', claudeProjectDir(cwd));
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(file, jsonl(entries));
+    const sec = (now - ageMs) / 1000;
+    fs.utimesSync(file, sec, sec);
+    return file;
+  };
+
+  const writeCodexFile = (cwd: string, sid: string, branch: string, prompt: string, ageMs: number, extra: object[] = []): string => {
+    const dir = path.join(codexHome, 'sessions', '2026', '12', '15');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `rollout-2026-12-15T12-00-00-${sid}.jsonl`);
+    fs.writeFileSync(
+      file,
+      jsonl([
+        { type: 'session_meta', payload: { id: sid, cwd, source: 'cli', model: 'gpt-5.4-codex', git: { branch } } },
+        { type: 'event_msg', payload: { type: 'user_message', message: prompt } },
+        ...extra,
+      ]),
+    );
+    const sec = (now - ageMs) / 1000;
+    fs.utimesSync(file, sec, sec);
+    return file;
+  };
+
+  // Seed 12 sessions for `repo` (6 Claude + 6 Codex) + 2 unrelated sessions
+  const claudeCrossId = uuid(1);
+  const claudeCrossFile = writeClaudeFile(
+    repo,
+    claudeCrossId,
+    [
+      { type: 'user', cwd: repo, gitBranch: 'feature/checkout-test', message: { role: 'user', content: 'Investigate checkout edge case' } },
+      {
+        type: 'assistant',
+        cwd: repo,
+        message: {
+          id: 'msg_ext_1',
+          model: 'claude-sonnet-4-6',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'External Claude reply.' }],
+          usage: { input_tokens: 400, output_tokens: 100 },
+        },
+      },
+    ],
+    1_000,
+  );
+
+  const codexCrossId = uuid(2);
+  writeCodexFile(repo, codexCrossId, 'feature/checkout-test', 'Refactor codex parser', 2_000, [
+    { type: 'event_msg', payload: { type: 'agent_message', message: 'External Codex reply.' } },
+    {
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 2000, output_tokens: 500, total_tokens: 2500 },
+          model_context_window: 200000,
+        },
+      },
+    },
+  ]);
+
+  const dismissId = uuid(3);
+  const dismissFile = writeClaudeFile(
+    repoSrc,
+    dismissId,
+    [{ type: 'user', cwd: repoSrc, gitBranch: 'master', message: { role: 'user', content: 'Dismissable subdir session' } }],
+    3_000,
+  );
+
+  for (let i = 4; i <= 7; i++) {
+    writeClaudeFile(
+      repo,
+      uuid(i),
+      [{ type: 'user', cwd: repo, gitBranch: 'master', message: { role: 'user', content: `Claude session #${i}` } }],
+      i * 1_000,
+    );
+  }
+  for (let i = 8; i <= 12; i++) {
+    writeCodexFile(repo, uuid(i), 'master', `Codex session #${i}`, i * 1_000);
+  }
+
+  // Unrelated repo sessions must not appear
+  writeClaudeFile(
+    otherRepo,
+    uuid(90),
+    [{ type: 'user', cwd: otherRepo, gitBranch: 'master', message: { role: 'user', content: 'Unrelated Claude' } }],
+    500,
+  );
+  writeCodexFile(otherRepo, uuid(91), 'master', 'Unrelated Codex', 500);
+
+  const project = await api.projects.addFolder(repo);
+  assert.equal(project.branch, 'master');
+  await api.agents.refreshDiscovered(api.projects.list());
+
+  // 1. Default cap shows 10 discovered sessions as Closed + 2 hidden behind "Show older sessions..."
+  let state = api.sidebar.buildState();
+  let projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.equal(projView.agents.length, 10, 'Shows 10 discovered sessions initially');
+  assert.equal(projView.hiddenSessionCount, 2, 'Reports 2 older sessions behind Show older sessions button');
+  assert.ok(projView.agents.every((a) => !a.open && a.status === 'stopped' && a.statusLabel === 'Closed' && a.external));
+  assert.ok(!projView.agents.some((a) => a.summary.includes('Unrelated')));
+
+  const claudeCrossView = projView.agents.find((a) => a.id === externalAgentId('claude', claudeCrossId));
+  const codexCrossView = projView.agents.find((a) => a.id === externalAgentId('codex', codexCrossId));
+  const sameBranchView = projView.agents.find((a) => a.id === externalAgentId('claude', dismissId));
+  assert.equal(claudeCrossView?.previousBranchNotice, 'Session was previously in branch feature/checkout-test');
+  assert.equal(codexCrossView?.previousBranchNotice, 'Session was previously in branch feature/checkout-test');
+  assert.equal(sameBranchView?.previousBranchNotice, undefined);
+
+  // 2. Clicking "Show older sessions..." reveals the remaining 2 sessions
+  api.sidebar.showOlderSessions(project.id);
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.equal(projView.agents.length, 12);
+  assert.equal(projView.hiddenSessionCount, 0);
+
+  // 3. Copy Output and View Usage work directly on discovered sessions before resuming
+  let copied = '';
+  const out = await copyAgentOutputCommand(api.agents, claudeCrossView!.id, async (txt) => {
+    copied = txt;
+  });
+  assert.equal(out, 'External Claude reply.');
+  assert.equal(copied, 'External Claude reply.');
+
+  const usage = await viewAgentUsageCommand(api.agents, () => {}, codexCrossView!.id);
+  assert.equal(usage?.totalTokens, 2500);
+
+  // 4. Dismissing ("Remove from List") hides the session without deleting its file on disk
+  const dismissed = await removeAgentCommand(api.agents, sameBranchView!.id, async () => 'Remove');
+  assert.equal(dismissed, true);
+  assert.equal(fs.existsSync(dismissFile), true, 'Session file on disk must never be deleted');
+  await api.agents.refreshDiscovered(api.projects.list());
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.equal(projView.agents.length, 11);
+  assert.ok(!projView.agents.some((a) => a.id === sameBranchView!.id));
+
+  // 5. Resuming a discovered Codex session on a different branch opens in VS Code and notifies previous branch
+  const notices: string[] = [];
+  const resumedCodex = await resumeAgentCommand(api.agents, codexCrossView!.id, async (msg) => {
+    notices.push(msg);
+  });
+  assert.equal(resumedCodex, true);
+  assert.deepEqual(notices, ['Session was previously in branch feature/checkout-test']);
+
+  const promotedCodex = api.agents.list().find((a) => a.harness === 'codex' && a.sessionId === codexCrossId);
+  assert.ok(promotedCodex, 'Discovered Codex session promoted to a managed AgentRecord');
+  assert.equal(api.agents.isOpen(promotedCodex.id), true);
+
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.equal(projView.agents.length, 11, 'Promoted session replaces external entry without duplication');
+  assert.equal(projView.agents[0].id, promotedCodex.id, 'Open resumed agent appears at the top');
+  assert.equal(projView.agents[0].open, true);
+  assert.equal(projView.agents[0].previousBranchNotice, undefined);
+
+  // 6. Resuming Claude cross-branch, closing, and removing must NOT resurrect it as discovered
+  notices.length = 0;
+  await resumeAgentCommand(api.agents, claudeCrossView!.id, async (msg) => {
+    notices.push(msg);
+  });
+  assert.deepEqual(notices, ['Session was previously in branch feature/checkout-test']);
+  const promotedClaude = api.agents.list().find((a) => a.harness === 'claude' && a.sessionId === claudeCrossId)!;
+  assert.ok(promotedClaude);
+
+  await closeAgentCommand(api.agents, promotedClaude.id);
+  await removeAgentCommand(api.agents, promotedClaude.id, async () => 'Remove');
+  assert.equal(fs.existsSync(claudeCrossFile), true, 'Managed remove keeps session file on disk');
+  await api.agents.refreshDiscovered(api.projects.list());
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('claude', claudeCrossId) || a.id === promotedClaude.id));
+
+  // Clean up
+  await api.agents.remove(promotedCodex.id);
   await api.projects.remove(project.id);
 });

@@ -82,7 +82,12 @@ export async function startAgent(
       });
       branch = branchChoice.branch;
       await deps.projects.refreshGit();
-      await deps.agents.refreshBranches(deps.agents.listForProject(project.id).map((a) => a.id));
+      await deps.agents.refreshBranches(
+        deps.agents
+          .listForProject(project.id)
+          .filter((a) => deps.agents.isOpen(a.id))
+          .map((a) => a.id),
+      );
     }
   } else {
     const info = await repoInfo(project.root);

@@ -302,6 +302,27 @@ function codexInteractive(meta: any): boolean {
   return (meta?.source === 'cli' || meta?.source === 'vscode') && !meta.parent_thread_id;
 }
 
+export interface CodexHeadInfo {
+  interactive: boolean;
+  cwd?: string;
+  id?: string;
+}
+
+/** Peeks at line 1 (`session_meta`) of a Codex rollout file to check interactivity and working directory. */
+export async function readCodexHead(file: string): Promise<CodexHeadInfo> {
+  let info: CodexHeadInfo = { interactive: false };
+  await scanHead(file, HEAD_BYTES, (e) => {
+    const meta = e.type === 'session_meta' ? (e.payload ?? {}) : {};
+    info = {
+      interactive: codexInteractive(meta) && typeof meta.id === 'string' && typeof meta.cwd === 'string',
+      cwd: typeof meta.cwd === 'string' ? meta.cwd : undefined,
+      id: typeof meta.id === 'string' ? meta.id : undefined,
+    };
+    return true;
+  });
+  return info;
+}
+
 /** Reads one Codex conversation file (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`). */
 export async function readCodexSession(
   file: string,

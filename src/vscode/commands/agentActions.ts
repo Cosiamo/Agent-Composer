@@ -12,19 +12,27 @@ export async function closeAgentCommand(agents: AgentManager, arg?: unknown): Pr
   return true;
 }
 
-/** Resumes a closed (grayed-out) agent, or focuses it if its terminal tab is already open. */
-export async function resumeAgentCommand(agents: AgentManager, arg?: unknown): Promise<boolean> {
+/** Resumes a closed or discovered agent inside VS Code, or focuses it if its terminal tab is already open. */
+export async function resumeAgentCommand(
+  agents: AgentManager,
+  arg?: unknown,
+  notify: (message: string) => Thenable<unknown> = (message) => vscode.window.showInformationMessage(message),
+): Promise<boolean> {
   const id = await resolveAgentId(agents, arg, 'Agent to resume');
   if (!id) return false;
-  if (!agents.focus(id)) await agents.launch(id, true);
+  const result = await agents.resume(id);
+  if (!result) return false;
+  if (result.previousBranchNotice) {
+    void notify(result.previousBranchNotice);
+  }
   return true;
 }
 
-/** Permanently removes a closed agent entry from the Agent View list (session files on disk are kept). */
+/** Permanently hides a closed or discovered agent from the Agent View list (session files on disk are kept). */
 export async function removeAgentCommand(agents: AgentManager, arg?: unknown, ask: Ask = modalAsk): Promise<boolean> {
-  const id = await resolveAgentId(agents, arg, 'Closed agent to remove from list');
+  const id = await resolveAgentId(agents, arg, 'Closed agent to remove from list', (open) => !open);
   if (!id) return false;
-  const record = agents.get(id);
+  const record = agents.getInspectable(id);
   if (!record) return false;
   const title = agents.summaryFor(record) ?? HARNESS_NAMES[record.harness];
   const answer = await ask(
@@ -45,7 +53,7 @@ export async function copyAgentOutputCommand(
 ): Promise<string | undefined> {
   const id = await resolveAgentId(agents, arg, 'Agent whose output to copy');
   if (!id) return undefined;
-  const record = agents.get(id);
+  const record = agents.getInspectable(id);
   if (!record) return undefined;
   const output = await agents.getOutput(id);
   if (!output) {
@@ -67,7 +75,7 @@ export async function viewAgentUsageCommand(
 ): Promise<AgentUsage | undefined> {
   const id = await resolveAgentId(agents, arg, 'Agent whose usage to view');
   if (!id) return undefined;
-  const record = agents.get(id);
+  const record = agents.getInspectable(id);
   if (!record) return undefined;
   const usage = await agents.getUsage(id);
   showUsage(record, usage, agents.summaryFor(record));

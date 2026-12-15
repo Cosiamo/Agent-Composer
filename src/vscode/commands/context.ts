@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { AgentRecord } from '../../types';
 import { STATUS_LABELS } from '../../core/status';
 import type { AgentManager } from '../agents';
 import { HARNESS_NAMES } from '../harnesses';
@@ -34,7 +35,15 @@ export async function resolveAgentId(
   if (typeof arg === 'string') return arg;
   const ctx = asContextArg(arg);
   if (ctx?.agentId) return ctx.agentId;
-  const list = agents.list().filter((a) => (filter ? filter(agents.isOpen(a.id)) : true));
+  const managed = agents.list().filter((a) => (filter ? filter(agents.isOpen(a.id)) : true));
+  const includeClosed = !filter || filter(false);
+  const discovered = includeClosed
+    ? agents
+        .listAllDiscovered()
+        .map((d) => agents.getInspectable(d.agentId))
+        .filter((r): r is AgentRecord => !!r)
+    : [];
+  const list = [...managed, ...discovered];
   if (list.length === 0) {
     void vscode.window.showInformationMessage('There are no matching agents.');
     return undefined;

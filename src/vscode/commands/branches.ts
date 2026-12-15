@@ -34,7 +34,7 @@ export async function checkoutBranchCommand(
     });
   } finally {
     await deps.projects.refreshGit();
-    await deps.agents.refreshBranches(deps.agents.list().map((a) => a.id));
+    await deps.agents.refreshBranches();
   }
 }
 
@@ -109,7 +109,12 @@ export async function detachWorktreeCommand(
   await check();
   await detachWorktree(mainRoot, folder, branch);
   await deps.projects.refreshGit();
-  await deps.agents.refreshBranches(deps.agents.list().filter((a) => samePath(a.cwd, folder)).map((a) => a.id));
+  await deps.agents.refreshBranches(
+    deps.agents
+      .list()
+      .filter((a) => samePath(a.cwd, folder) && deps.agents.isOpen(a.id))
+      .map((a) => a.id),
+  );
   void vscode.window.showInformationMessage(`Detached worktree for ${branch}.`);
   return true;
 }
@@ -142,7 +147,7 @@ export async function openProjectWindowCommand(
     if (!ctx.mainRoot || !ctx.branch) throw new Error('Branch information is missing.');
     folder = await checkoutBranchFolder(ctx.mainRoot, ctx.branch, ctx.remote ? ctx.remoteRef : undefined);
     await deps.projects.refreshGit();
-    await deps.agents.refreshBranches(deps.agents.list().map((a) => a.id));
+    await deps.agents.refreshBranches();
   } else if (ctx?.root) {
     folder = ctx.root;
   } else {
