@@ -178,7 +178,7 @@ export class AgentManager implements vscode.Disposable {
     return parts.join('\n');
   }
 
-  /** Scans Claude Code and Codex CLI transcripts on disk for associated projects. */
+  /** Scans Claude Code, Codex, and Antigravity CLI sessions on disk for associated projects. */
   refreshDiscovered(projects: readonly ProjectRecord[] | undefined = this.getProjects?.()): Promise<boolean> {
     if (this.disposed || !projects) return Promise.resolve(false);
     this.latestProjectsForDiscovery = [...projects];
@@ -489,7 +489,7 @@ export class AgentManager implements vscode.Disposable {
 
   /**
    * Focuses an open agent, reopens a closed managed agent, or promotes and resumes a discovered external
-   * Claude Code / Codex session inside a VS Code editor terminal.
+   * Claude Code, Codex, or Antigravity session inside a VS Code editor terminal.
    */
   async resume(id: string): Promise<ResumeAgentResult | undefined> {
     const existing = this.get(id);

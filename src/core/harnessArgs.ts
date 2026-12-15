@@ -96,8 +96,12 @@ export function codexArgs(ctx: LaunchContext): string[] {
  */
 export function antigravityArgs(ctx: LaunchContext, platform: NodeJS.Platform = process.platform): string[] {
   const url = hooksUrl(ctx.serverPort, ctx.agentId, ctx.hookKey);
-  const nullDevice = platform === 'win32' ? 'NUL' : '/dev/null';
-  const command = `curl -s -m 5 -o ${nullDevice} -X POST -H "Content-Type: application/json" --data-binary @- "${url}"`;
+  // On Windows, `agy` invokes `title.command` via Go's `exec.Command("cmd", "/c", command)`, which escapes
+  // embedded double quotes as `\"` that `cmd.exe` does not unescape. Avoid quotes completely on win32.
+  const command =
+    platform === 'win32'
+      ? `curl -s -m 5 -o NUL -X POST -H Content-Type:application/json --data-binary @- ${url}`
+      : `curl -s -m 5 -o /dev/null -X POST -H "Content-Type: application/json" --data-binary @- "${url}"`;
   const settings = {
     title: {
       type: 'command',

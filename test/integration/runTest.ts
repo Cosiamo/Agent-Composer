@@ -72,8 +72,10 @@ async function main(): Promise<void> {
   const mockCli = writeMockHarness(work);
   const claudeHome = path.join(work, 'claude-home');
   const codexHome = path.join(work, 'codex-home');
+  const antigravityHome = path.join(work, 'antigravity-home');
   fs.mkdirSync(claudeHome, { recursive: true });
   fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(antigravityHome, { recursive: true });
   const userData = path.join(work, 'user-data');
   fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
   fs.writeFileSync(
@@ -112,8 +114,10 @@ async function main(): Promise<void> {
         AC_TEST_WORK: work,
         CLAUDE_CONFIG_DIR: claudeHome,
         CODEX_HOME: codexHome,
+        ANTIGRAVITY_HOME: antigravityHome,
         AC_TEST_CLAUDE_HOME: claudeHome,
         AC_TEST_CODEX_HOME: codexHome,
+        AC_TEST_ANTIGRAVITY_HOME: antigravityHome,
       },
     });
   } finally {

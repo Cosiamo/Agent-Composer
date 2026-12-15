@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import * as vscode from 'vscode';
+import { loadNodeSqlite } from '../../../src/core/antigravitySessions';
 import { currentBranch } from '../../../src/core/git';
 import { claudeProjectDir } from '../../../src/core/sessions';
 import { externalAgentId } from '../../../src/core/sessionDiscovery';
@@ -461,5 +463,168 @@ test('discovers external Claude Code and Codex sessions, paginates 10 with show 
 
   // Clean up
   await api.agents.remove(promotedCodex.id);
+  await api.projects.remove(project.id);
+});
+
+test('discovers external Antigravity CLI sessions, reads output and usage, dismisses without deleting, and resumes in VS Code', async () => {
+  const api = await getApi();
+  const repo = process.env.AC_TEST_REPO!;
+  const work = process.env.AC_TEST_WORK!;
+  const agyHome = process.env.AC_TEST_ANTIGRAVITY_HOME!;
+  const otherRepo = path.join(work, 'unrelated-agy-repo');
+  const repoSrc = path.join(repo, 'src');
+
+  const sqlite = loadNodeSqlite();
+  assert.ok(sqlite, 'VS Code Extension Host exposes built-in node:sqlite');
+
+  const uuid = (n: number) => `40000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const jsonl = (entries: object[]) => entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  const now = Date.now();
+  const iso = (ageMs: number) => new Date(now - ageMs).toISOString().replace('T', ' ').replace('Z', '+00:00');
+  const uri = (p: string) => pathToFileURL(p).href;
+
+  const convDir = path.join(agyHome, 'conversations');
+  const annDir = path.join(agyHome, 'annotations');
+  fs.mkdirSync(convDir, { recursive: true });
+  fs.mkdirSync(annDir, { recursive: true });
+
+  const agyMainId = uuid(1);
+  const agyDismissId = uuid(2);
+  const agySubId = uuid(3);
+  const agyAppId = uuid(4);
+  const agyOtherId = uuid(5);
+  const agyRunningId = uuid(6);
+
+  const agyMainFile = path.join(convDir, `${agyMainId}.db`);
+  const agyDismissFile = path.join(convDir, `${agyDismissId}.db`);
+  for (const id of [agyMainId, agyDismissId, agySubId, agyAppId, agyOtherId, agyRunningId]) {
+    fs.writeFileSync(path.join(convDir, `${id}.db`), '');
+  }
+
+  // Seed transcript for agyMainId with real top-level token fields so Copy Output & View Usage work before resume
+  const logsDir = path.join(agyHome, 'brain', agyMainId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(logsDir, 'transcript.jsonl'),
+    jsonl([
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\nAudit Antigravity session discovery\n</USER_REQUEST>',
+      },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 4000,
+        cache_read_tokens: 20000,
+        output_tokens: 250,
+        content: 'External Antigravity reply.',
+      },
+    ]),
+  );
+
+  // Seed WAL-mode conversation_summaries.db matching Antigravity CLI schema
+  const dbPath = path.join(agyHome, 'conversation_summaries.db');
+  const db = new sqlite.DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      step_count INTEGER NOT NULL DEFAULT 0,
+      last_modified_time DATETIME NOT NULL,
+      workspace_uris TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      not_fully_idle NUMERIC NOT NULL DEFAULT false,
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      app_data_dir TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const insert = db.prepare(`
+    INSERT INTO conversation_summaries
+      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, not_fully_idle, parent_conversation_id, nesting_depth, app_data_dir)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insert.all(agyMainId, 'Antigravity audit session', 'Audit Antigravity', 6, iso(100), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agyDismissId, 'Antigravity subdir session', 'Subdir work', 4, iso(200), JSON.stringify([uri(repoSrc)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agySubId, 'Antigravity subagent', 'Subagent work', 4, iso(50), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, agyMainId, 1, 'antigravity-cli');
+  insert.all(agyAppId, 'Antigravity Desktop App', 'Desktop work', 4, iso(50), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity');
+  insert.all(agyOtherId, 'Unrelated Antigravity', 'Other repo', 4, iso(50), JSON.stringify([uri(otherRepo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agyRunningId, 'Active running session', 'Still running', 8, iso(20), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, 'antigravity-cli');
+  db.close();
+
+  const project = await api.projects.addFolder(repo);
+  await api.agents.refreshDiscovered(api.projects.list());
+
+  // 1. Both idle CLI Antigravity sessions appear as Closed; running, subagent, desktop-app, and unrelated sessions are excluded
+  let state = api.sidebar.buildState();
+  let projView = state.agentProjects.find((p) => p.id === project.id)!;
+  const agyMainView = projView.agents.find((a) => a.id === externalAgentId('antigravity', agyMainId));
+  const agyDismissView = projView.agents.find((a) => a.id === externalAgentId('antigravity', agyDismissId));
+  assert.ok(agyMainView, 'Discovers external Antigravity CLI root session');
+  assert.ok(agyDismissView, 'Discovers external Antigravity CLI subdir session');
+  assert.equal(agyMainView.open, false);
+  assert.equal(agyMainView.status, 'stopped');
+  assert.equal(agyMainView.external, true);
+  assert.equal(agyMainView.summary, 'Antigravity audit session');
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agySubId)));
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyAppId)));
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyOtherId)));
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyRunningId)));
+
+  // 2. Copy Output and View Usage work directly on discovered Antigravity session before resuming
+  let copied = '';
+  const output = await copyAgentOutputCommand(api.agents, agyMainView.id, async (txt) => {
+    copied = txt;
+  });
+  assert.equal(output, 'External Antigravity reply.');
+  assert.equal(copied, 'External Antigravity reply.');
+
+  const usage = await viewAgentUsageCommand(api.agents, () => {}, agyMainView.id);
+  assert.equal(usage?.model, 'gemini-4-neon-xhigh');
+  assert.equal(usage?.inputTokens, 4000);
+  assert.equal(usage?.cachedTokens, 20000);
+  assert.equal(usage?.outputTokens, 250);
+  assert.equal(usage?.totalTokens, 24250);
+  assert.equal(usage?.contextUsedTokens, 24000);
+
+  // 3. Dismissing hides the session without deleting files on disk
+  const dismissed = await removeAgentCommand(api.agents, agyDismissView.id, async () => 'Remove');
+  assert.equal(dismissed, true);
+  assert.equal(fs.existsSync(agyDismissFile), true, 'Antigravity conversation file on disk must never be deleted');
+  await api.agents.refreshDiscovered(api.projects.list());
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.ok(!projView.agents.some((a) => a.id === agyDismissView.id));
+
+  // 4. Resuming promotes the Antigravity session into a VS Code terminal without duplicating the row
+  const resumed = await resumeAgentCommand(api.agents, agyMainView.id, async () => {});
+  assert.equal(resumed, true);
+  const promoted = api.agents.list().find((a) => a.harness === 'antigravity' && a.sessionId === agyMainId);
+  assert.ok(promoted, 'Discovered Antigravity session promoted to managed AgentRecord');
+  assert.equal(api.agents.isOpen(promoted.id), true);
+
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.equal(
+    projView.agents.filter((a) => a.id === promoted.id || a.id === agyMainView.id).length,
+    1,
+    'Promoted Antigravity session replaces external entry without duplication',
+  );
+
+  // 5. Closing and removing the promoted session keeps files on disk and prevents resurrection
+  await closeAgentCommand(api.agents, promoted.id);
+  await removeAgentCommand(api.agents, promoted.id, async () => 'Remove');
+  assert.equal(fs.existsSync(agyMainFile), true, 'Managed remove keeps Antigravity conversation file on disk');
+  await api.agents.refreshDiscovered(api.projects.list());
+  state = api.sidebar.buildState();
+  projView = state.agentProjects.find((p) => p.id === project.id)!;
+  assert.ok(!projView.agents.some((a) => a.id === promoted.id || a.id === agyMainView.id));
+
   await api.projects.remove(project.id);
 });
