@@ -12,6 +12,7 @@ import {
   defaultBranch,
   defaultWorktreePath,
   detachWorktree,
+  fetchRemotes,
   isDirty,
   listAllBranches,
   listBranches,
@@ -314,6 +315,113 @@ test('pullRemoteBranch fetches then pulls across new tracking, checked-out, work
         }),
       /diverged/i,
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('fetchRemotes updates remote refs and listAllBranches computes behindCount for out-of-sync matching branches', async () => {
+  const { dir: soloDir, repo: soloRepo } = makeRepo();
+  try {
+    // Repo with no configured remotes returns empty list without failing
+    assert.deepEqual(await fetchRemotes(soloRepo), { remotes: [] });
+  } finally {
+    fs.rmSync(soloDir, { recursive: true, force: true });
+  }
+
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-fetch-')));
+  const bare = path.join(dir, 'origin.git');
+  const pusher = path.join(dir, 'pusher');
+  const local = path.join(dir, 'local');
+
+  try {
+    fs.mkdirSync(bare, { recursive: true });
+    git(bare, 'init', '--bare', '-b', 'master');
+
+    fs.mkdirSync(pusher, { recursive: true });
+    git(pusher, 'init', '-b', 'master');
+    git(pusher, 'config', 'user.email', 'test@example.com');
+    git(pusher, 'config', 'user.name', 'Test');
+    git(pusher, 'config', 'commit.gpgsign', 'false');
+    git(pusher, 'remote', 'add', 'origin', bare);
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v1\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'init');
+    git(pusher, 'push', '-u', 'origin', 'master');
+
+    execFileSync('git', ['clone', bare, local], { encoding: 'utf8' });
+    git(local, 'config', 'user.email', 'test@example.com');
+    git(local, 'config', 'user.name', 'Test');
+    git(local, 'config', 'commit.gpgsign', 'false');
+
+    // Initially in sync: behindCount is omitted
+    let branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Pusher pushes 2 commits on master and creates a remote-only branch
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v2\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'master 2');
+    fs.writeFileSync(path.join(pusher, 'a.txt'), 'v3\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'master 3');
+    git(pusher, 'push', 'origin', 'master');
+
+    git(pusher, 'checkout', '-b', 'feature/remote-only');
+    fs.writeFileSync(path.join(pusher, 'r.txt'), 'only remote\n');
+    git(pusher, 'add', '.');
+    git(pusher, 'commit', '-m', 'remote only');
+    git(pusher, 'push', 'origin', 'feature/remote-only');
+
+    // Before fetch, local still reports in sync
+    branches = await listAllBranches(local);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // fetchRemotes fetches all remotes and exposes behindCount = 2 on matching local & remote branches
+    const fetchedAll = await fetchRemotes(local);
+    assert.deepEqual(fetchedAll, { remotes: ['origin'] });
+
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, 2);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 2);
+    assert.equal(
+      branches.remote.find((b) => b.remoteRef === 'origin/feature/remote-only')?.behindCount,
+      undefined,
+      'Remote-only branch without a matching local branch has no behindCount',
+    );
+
+    // Single-remote fetch succeeds and unknown remote rejects cleanly
+    assert.deepEqual(await fetchRemotes(local, 'origin'), { remotes: ['origin'] });
+    await assert.rejects(() => fetchRemotes(local, 'missing-remote'), /not configured/i);
+
+    // Pull clears behindCount back to undefined
+    await pullRemoteBranch(local, { branch: 'master', remoteRef: 'origin/master' });
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Local strictly ahead of remote has behindCount = undefined
+    fs.writeFileSync(path.join(local, 'local-only.txt'), 'ahead\n');
+    git(local, 'add', '.');
+    git(local, 'commit', '-m', 'local ahead');
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, undefined);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, undefined);
+
+    // Diverged branch (1 ahead locally, 3 behind remote) reports behindCount = 3
+    git(pusher, 'checkout', 'master');
+    for (let i = 4; i <= 6; i++) {
+      fs.writeFileSync(path.join(pusher, 'a.txt'), `v${i}\n`);
+      git(pusher, 'add', '.');
+      git(pusher, 'commit', '-m', `master ${i}`);
+    }
+    git(pusher, 'push', 'origin', 'master');
+    await fetchRemotes(local, 'origin');
+
+    branches = await listAllBranches(local);
+    assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, 3);
+    assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

@@ -140,6 +140,12 @@
         "icon": "$(git-branch)"
       },
       {
+        "command": "agentComposer.fetchRemotes",
+        "title": "Fetch",
+        "category": "Agent Composer",
+        "icon": "$(cloud-download)"
+      },
+      {
         "command": "agentComposer.pullRemoteBranch",
         "title": "Pull Branch",
         "category": "Agent Composer",
@@ -263,6 +269,11 @@
           "group": "1_git@2"
         },
         {
+          "command": "agentComposer.fetchRemotes",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'remote-group'",
+          "group": "1_git@1"
+        },
+        {
           "command": "agentComposer.pullRemoteBranch",
           "when": "webviewId == 'agentComposer.main' && webviewSection == 'branch-remote'",
           "group": "1_git@1"
@@ -303,6 +314,10 @@
         },
         {
           "command": "agentComposer.checkoutBranch",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.fetchRemotes",
           "when": "false"
         },
         {

@@ -6,9 +6,11 @@ import {
   currentBranch,
   defaultWorktreePath,
   detachWorktree,
+  fetchRemotes,
   listWorktrees,
   pullRemoteBranch,
   switchBranch,
+  type FetchRemotesResult,
   type PullRemoteBranchResult,
 } from '../../core/git';
 import { samePath } from '../../core/paths';
@@ -34,6 +36,39 @@ export async function checkoutBranchCommand(
       branch: ctx.branch,
       remoteRef: ctx.remote ? ctx.remoteRef : undefined,
     });
+  } finally {
+    await deps.projects.refreshGit();
+    await deps.agents.refreshBranches();
+  }
+}
+
+/** Fetches updates from all configured remotes (or a single remote) for the selected Git repository. */
+export async function fetchRemotesCommand(
+  deps: { projects: ProjectManager; agents: AgentManager; notify?: (message: string) => Thenable<unknown> },
+  arg?: unknown,
+): Promise<FetchRemotesResult> {
+  const ctx = asContextArg(arg);
+  if (!ctx?.mainRoot) {
+    throw new Error("Right-click Remote in a project's Git Tree to fetch.");
+  }
+  const remoteName = ctx.remoteName;
+  const notify = deps.notify ?? ((msg: string) => vscode.window.showInformationMessage(msg));
+  try {
+    const result = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: remoteName ? `Fetching ${remoteName}…` : 'Fetching remotes…',
+      },
+      () => fetchRemotes(ctx.mainRoot!, remoteName),
+    );
+    if (result.remotes.length === 0) {
+      void notify('No remotes are configured for this repository.');
+    } else if (result.remotes.length === 1) {
+      void notify(`Fetched ${result.remotes[0]}.`);
+    } else {
+      void notify(`Fetched ${result.remotes.join(', ')}.`);
+    }
+    return result;
   } finally {
     await deps.projects.refreshGit();
     await deps.agents.refreshBranches();

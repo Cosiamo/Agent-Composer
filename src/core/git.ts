@@ -99,29 +99,79 @@ export interface BranchInfo {
   remoteName?: string;
   /** Folder where this local branch is checked out (main checkout or a worktree). */
   checkedOutAt?: string;
+  /** Number of commits on the matching remote branch that need to be pulled into the local branch (> 0 when behind). */
+  behindCount?: number;
+}
+
+const REV_LIST_CONCURRENCY = 8;
+
+async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < tasks.length) {
+      const idx = next++;
+      results[idx] = await tasks[idx]();
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+async function revListCount(repo: string, fromSha: string, toSha: string): Promise<number> {
+  if (!fromSha || !toSha || fromSha === toSha) return 0;
+  try {
+    const out = await runGit(repo, ['rev-list', '--count', `${fromSha}..${toSha}`]);
+    const n = Number.parseInt(out.trim(), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
- * Lists ALL local branches (`refs/heads/*`) and ALL remote branches (`refs/remotes/*`, skipping `HEAD` aliases).
+ * Lists ALL local branches (`refs/heads/*`) and ALL remote branches (`refs/remotes/*`, skipping `HEAD` aliases),
+ * along with `behindCount` whenever a local branch is behind its matching remote branch.
  * Unlike `listBranches`, remote branches are NOT filtered out when a same-named local branch exists.
  */
 export async function listAllBranches(repo: string): Promise<{ local: BranchInfo[]; remote: BranchInfo[] }> {
   const out = await runGit(repo, [
     'for-each-ref',
-    '--format=%(refname)%00%(worktreepath)',
+    '--format=%(refname)%00%(objectname)%00%(upstream)%00%(worktreepath)',
     'refs/heads',
     'refs/remotes',
   ]);
-  const local: BranchInfo[] = [];
-  const remote: BranchInfo[] = [];
+
+  interface LocalEntry {
+    info: BranchInfo;
+    sha: string;
+    upstream?: string;
+  }
+  interface RemoteEntry {
+    info: BranchInfo;
+    fullRef: string;
+    sha: string;
+  }
+
+  const localEntries: LocalEntry[] = [];
+  const remoteEntries: RemoteEntry[] = [];
+  const localByName = new Map<string, LocalEntry>();
+  const remoteByFullRef = new Map<string, RemoteEntry>();
+  const remotesByBranchName = new Map<string, RemoteEntry[]>();
+
   for (const line of out.split(/\r?\n/).filter(Boolean)) {
-    const [ref, worktreePath] = line.split('\0');
+    const [ref, sha, upstream, worktreePath] = line.split('\0');
     if (ref.startsWith('refs/heads/')) {
-      local.push({
-        name: ref.slice('refs/heads/'.length),
+      const name = ref.slice('refs/heads/'.length);
+      const info: BranchInfo = {
+        name,
         remote: false,
         checkedOutAt: worktreePath ? path.resolve(worktreePath) : undefined,
-      });
+      };
+      const entry: LocalEntry = { info, sha: sha ?? '', upstream: upstream || undefined };
+      localEntries.push(entry);
+      localByName.set(name, entry);
     } else if (ref.startsWith('refs/remotes/')) {
       const short = ref.slice('refs/remotes/'.length); // e.g. origin/feature/x
       const slash = short.indexOf('/');
@@ -129,10 +179,77 @@ export async function listAllBranches(repo: string): Promise<{ local: BranchInfo
       const remoteName = short.slice(0, slash);
       const name = short.slice(slash + 1);
       if (!name || name === 'HEAD') continue;
-      remote.push({ name, remote: true, remoteRef: short, remoteName });
+      const info: BranchInfo = { name, remote: true, remoteRef: short, remoteName };
+      const entry: RemoteEntry = { info, fullRef: ref, sha: sha ?? '' };
+      remoteEntries.push(entry);
+      remoteByFullRef.set(ref, entry);
+      const list = remotesByBranchName.get(name);
+      if (list) list.push(entry);
+      else remotesByBranchName.set(name, [entry]);
     }
   }
-  return { local, remote };
+
+  const pendingPairs: Array<{ key: string; fromSha: string; toSha: string; apply: (n: number) => void }> = [];
+
+  for (const r of remoteEntries) {
+    const matchingLocal = localByName.get(r.info.name);
+    if (!matchingLocal || !matchingLocal.sha || !r.sha || matchingLocal.sha === r.sha) continue;
+    pendingPairs.push({
+      key: `${matchingLocal.sha}..${r.sha}`,
+      fromSha: matchingLocal.sha,
+      toSha: r.sha,
+      apply: (n) => {
+        if (n > 0) r.info.behindCount = n;
+      },
+    });
+  }
+
+  for (const l of localEntries) {
+    if (!l.sha) continue;
+    let matchedRemote: RemoteEntry | undefined;
+    if (l.upstream) {
+      matchedRemote = remoteByFullRef.get(l.upstream);
+    }
+    if (!matchedRemote) {
+      const candidates = remotesByBranchName.get(l.info.name);
+      if (candidates && candidates.length > 0) {
+        matchedRemote =
+          candidates.find((c) => c.info.remoteName === 'origin') ??
+          [...candidates].sort((a, b) => (a.info.remoteName ?? '').localeCompare(b.info.remoteName ?? ''))[0];
+      }
+    }
+    if (!matchedRemote || !matchedRemote.sha || l.sha === matchedRemote.sha) continue;
+    pendingPairs.push({
+      key: `${l.sha}..${matchedRemote.sha}`,
+      fromSha: l.sha,
+      toSha: matchedRemote.sha,
+      apply: (n) => {
+        if (n > 0) l.info.behindCount = n;
+      },
+    });
+  }
+
+  if (pendingPairs.length > 0) {
+    const uniquePairs = new Map<string, { fromSha: string; toSha: string }>();
+    for (const p of pendingPairs) {
+      if (!uniquePairs.has(p.key)) uniquePairs.set(p.key, { fromSha: p.fromSha, toSha: p.toSha });
+    }
+    const counts = new Map<string, number>();
+    await runWithConcurrency(
+      [...uniquePairs.entries()].map(([key, { fromSha, toSha }]) => async () => {
+        counts.set(key, await revListCount(repo, fromSha, toSha));
+      }),
+      REV_LIST_CONCURRENCY,
+    );
+    for (const p of pendingPairs) {
+      p.apply(counts.get(p.key) ?? 0);
+    }
+  }
+
+  return {
+    local: localEntries.map((e) => e.info),
+    remote: remoteEntries.map((e) => e.info),
+  };
 }
 
 /** Local branches followed by remote-only branches (deduplicated by branch name), suitable for quick pickers. */
@@ -213,6 +330,46 @@ export async function checkoutBranchFolder(mainRoot: string, branch: string, rem
   }
   await switchBranch(mainRoot, { branch, remoteRef });
   return mainRoot;
+}
+
+export interface FetchRemotesResult {
+  remotes: string[];
+}
+
+export async function listRemotes(repo: string): Promise<string[]> {
+  const out = await runGit(repo, ['remote']);
+  return out
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Fetches updates from a single remote (when `remoteName` is provided) or all configured remotes.
+ * Returns the list of remotes that were fetched (empty when the repository has no remotes).
+ */
+export async function fetchRemotes(mainRoot: string, remoteName?: string): Promise<FetchRemotesResult> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+
+  if (remoteName !== undefined) {
+    if (!remoteName || remoteName.startsWith('-')) {
+      throw new Error(`Invalid remote name "${remoteName}".`);
+    }
+    const configured = await listRemotes(info.mainRoot);
+    if (!configured.includes(remoteName)) {
+      throw new Error(`Remote "${remoteName}" is not configured for this repository.`);
+    }
+    await runGit(info.mainRoot, ['fetch', remoteName]);
+    return { remotes: [remoteName] };
+  }
+
+  const configured = await listRemotes(info.mainRoot);
+  if (configured.length === 0) {
+    return { remotes: [] };
+  }
+  await runGit(info.mainRoot, ['fetch', '--all']);
+  return { remotes: configured };
 }
 
 export interface PullRemoteBranchOptions {

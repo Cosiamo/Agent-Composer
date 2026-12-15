@@ -62,6 +62,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(path.join(repo, 'src', 'feature.ts'), 'export const feature = true;\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'Feature commit');
+  git(repo, 'push', '-u', 'origin', 'feature/checkout-test');
 
   git(repo, 'checkout', '-b', 'feature/remote-only', 'master');
   fs.writeFileSync(path.join(repo, 'src', 'remote.ts'), 'export const remote = true;\n');
@@ -70,6 +71,23 @@ async function main(): Promise<void> {
   git(repo, 'push', 'origin', 'feature/remote-only');
   git(repo, 'checkout', 'master');
   git(repo, 'branch', '-D', 'feature/remote-only');
+
+  // Push 2 extra commits to bare origin's feature/checkout-test from a separate clone so sample-repo
+  // can exercise Fetch + behindCount -> Pull end-to-end.
+  const pusher = path.join(work, 'sample-pusher');
+  execFileSync('git', ['clone', bareOrigin, pusher], { encoding: 'utf8' });
+  git(pusher, 'config', 'user.email', 'test@example.com');
+  git(pusher, 'config', 'user.name', 'Test');
+  git(pusher, 'config', 'commit.gpgsign', 'false');
+  git(pusher, 'checkout', '-t', 'origin/feature/checkout-test');
+  fs.writeFileSync(path.join(pusher, 'src', 'feature.ts'), 'export const feature = 2;\n');
+  git(pusher, 'add', '.');
+  git(pusher, 'commit', '-m', 'Remote feature commit 2');
+  fs.writeFileSync(path.join(pusher, 'src', 'feature.ts'), 'export const feature = 3;\n');
+  git(pusher, 'add', '.');
+  git(pusher, 'commit', '-m', 'Remote feature commit 3');
+  git(pusher, 'push', 'origin', 'feature/checkout-test');
+  fs.rmSync(pusher, { recursive: true, force: true });
 
   const secondRepo = path.join(work, 'second-repo');
   fs.mkdirSync(secondRepo, { recursive: true });

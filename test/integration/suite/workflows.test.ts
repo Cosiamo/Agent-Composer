@@ -31,12 +31,12 @@ function flattenBranchNames(nodes: GitBranchTreeNode[]): string[] {
   return out.sort();
 }
 
-function findBranchNode(nodes: GitBranchTreeNode[], fullName: string): GitBranchLeafView | undefined {
+function findBranchNode(nodes: GitBranchTreeNode[], fullName: string, remote = false): GitBranchLeafView | undefined {
   for (const n of nodes) {
     if (n.kind === 'folder') {
-      const hit = findBranchNode(n.children, fullName);
+      const hit = findBranchNode(n.children, fullName, remote);
       if (hit) return hit;
-    } else if (!n.remote && n.fullName === fullName) {
+    } else if (n.remote === remote && (remote ? (n.remoteRef ?? n.fullName) === fullName : n.fullName === fullName)) {
       return n;
     }
   }
@@ -108,9 +108,36 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     assert.equal(norm(state.gitProject.mainRoot), norm(repo));
     assert.deepEqual(flattenBranchNames(state.gitProject.localBranches), ['feature/checkout-test', 'master']);
     assert.deepEqual(flattenBranchNames(state.gitProject.remoteBranches), [
+      'origin/feature/checkout-test',
       'origin/feature/remote-only',
       'origin/master',
     ]);
+    // Before fetch, feature/checkout-test is in sync with its stale remote-tracking ref
+    assert.equal(findBranchNode(state.gitProject.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject.localBranches, 'feature/checkout-test')?.behindCount, undefined);
+
+    // Fetching from Remote updates remote-tracking refs and surfaces behindCount = 2 on matching branches
+    await vscode.commands.executeCommand('agentComposer.fetchRemotes', { mainRoot: repo });
+    state = api.sidebar.buildState();
+    assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, 2);
+    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindCount, 2);
+    assert.equal(
+      findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/remote-only', true)?.behindCount,
+      undefined,
+    );
+
+    // Pulling the out-of-sync remote branch fast-forwards local feature/checkout-test and clears behindCount
+    await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {
+      mainRoot: repo,
+      branch: 'feature/checkout-test',
+      remote: true,
+      remoteRef: 'origin/feature/checkout-test',
+      remoteName: 'origin',
+    });
+    assert.equal(await currentBranch(repo), 'master');
+    state = api.sidebar.buildState();
+    assert.equal(findBranchNode(state.gitProject!.remoteBranches, 'origin/feature/checkout-test', true)?.behindCount, undefined);
+    assert.equal(findBranchNode(state.gitProject!.localBranches, 'feature/checkout-test')?.behindCount, undefined);
 
     // Pulling a remote-only branch fetches and creates the local tracking branch without switching HEAD
     await vscode.commands.executeCommand('agentComposer.pullRemoteBranch', {

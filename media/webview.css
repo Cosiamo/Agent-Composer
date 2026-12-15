@@ -501,6 +501,10 @@ button:focus-visible {
   text-overflow: ellipsis;
 }
 
+.branch-row .branch-name {
+  flex: 0 1 auto;
+}
+
 .branch-row.is-current .branch-name,
 .branch-row.is-current .row-icon {
   color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
@@ -509,12 +513,23 @@ button:focus-visible {
 
 .branch-row.is-worktree .branch-name,
 .branch-row.is-worktree .row-icon {
-  color: var(--vscode-charts-orange, #fb923c);
+  color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
   font-weight: 600;
+}
+
+.branch-behind {
+  flex: 0 0 auto;
+  font-size: 0.85em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-charts-orange, #fb923c);
+  white-space: nowrap;
 }
 
 .branch-badge {
   flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding-inline-start: 6px;
   font-size: 0.78em;
   color: var(--vscode-descriptionForeground);
 }
@@ -524,7 +539,7 @@ button:focus-visible {
 }
 
 .branch-row.is-worktree .branch-badge {
-  color: var(--vscode-charts-orange, #fb923c);
+  color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
 }
 
 @media (prefers-reduced-motion: reduce) {

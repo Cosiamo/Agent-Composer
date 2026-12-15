@@ -20,6 +20,7 @@ import {
 import {
   checkoutBranchCommand,
   detachWorktreeCommand,
+  fetchRemotesCommand,
   openBranchWorktreeCommand,
   openFolderWindow,
   openProjectWindowCommand,
@@ -196,6 +197,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   });
   register('agentComposer.checkoutBranch', (arg?: unknown) =>
     checkoutBranchCommand({ projects, agents }, arg),
+  );
+  register('agentComposer.fetchRemotes', (arg?: unknown) =>
+    fetchRemotesCommand({ projects, agents }, arg),
   );
   register('agentComposer.pullRemoteBranch', (arg?: unknown) =>
     pullRemoteBranchCommand({ projects, agents }, arg),

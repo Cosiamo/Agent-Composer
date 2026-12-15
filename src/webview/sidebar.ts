@@ -325,7 +325,12 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
   return li;
 }
 
-function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: number): HTMLUListElement {
+function renderBranchNodes(
+  nodes: GitBranchTreeNode[],
+  mainRoot: string,
+  depth: number,
+  isRemoteGroup: boolean,
+): HTMLUListElement {
   const ul = document.createElement('ul');
   ul.className = 'branch-list';
 
@@ -342,6 +347,13 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       btn.style.setProperty('--depth', String(depth));
       btn.setAttribute('aria-expanded', String(expanded));
       btn.setAttribute('aria-controls', childListId);
+      if (isRemoteGroup && depth === 0) {
+        setContext(btn, {
+          webviewSection: 'remote-group',
+          mainRoot,
+          remoteName: node.label,
+        });
+      }
       btn.addEventListener('click', () => toggleCollapsed(collapseKey));
 
       const chev = document.createElement('span');
@@ -356,7 +368,7 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       li.appendChild(btn);
 
       if (expanded) {
-        const sub = renderBranchNodes(node.children, mainRoot, depth + 1);
+        const sub = renderBranchNodes(node.children, mainRoot, depth + 1, isRemoteGroup);
         sub.id = childListId;
         li.appendChild(sub);
       }
@@ -366,15 +378,22 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       btn.className = `branch-row${node.isCurrent ? ' is-current' : node.checkedOutInWorktree ? ' is-worktree' : ''}`;
       btn.style.setProperty('--depth', String(depth));
       const displayName = node.remote ? (node.remoteRef ?? node.fullName) : node.fullName;
+      const behindCount = node.behindCount && node.behindCount > 0 ? node.behindCount : 0;
+      const behindText =
+        behindCount > 0 ? `${behindCount} ${behindCount === 1 ? 'commit' : 'commits'} to pull` : '';
       const suffix = node.remote
-        ? ', pull remote branch'
-        : node.isCurrent
-          ? ', active branch'
-          : node.checkedOutInWorktree
-            ? ', checked out in worktree'
-            : '';
+        ? `${behindText ? `, ${behindText}` : ''}, pull remote branch`
+        : `${
+            node.isCurrent ? ', active branch' : node.checkedOutInWorktree ? ', checked out in worktree' : ''
+          }${behindText ? `, ${behindText}` : ''}`;
       btn.setAttribute('aria-label', `${displayName}${suffix}`);
-      btn.title = node.remote ? `Fetch and pull ${displayName}` : displayName;
+      btn.title = node.remote
+        ? behindText
+          ? `Fetch and pull ${displayName} (${behindText})`
+          : `Fetch and pull ${displayName}`
+        : behindText
+          ? `${displayName} (${behindText})`
+          : displayName;
       setContext(btn, {
         webviewSection: node.remote ? 'branch-remote' : node.checkedOutInWorktree ? 'branch-worktree' : 'branch-local',
         mainRoot,
@@ -410,6 +429,14 @@ function renderBranchNodes(nodes: GitBranchTreeNode[], mainRoot: string, depth: 
       label.textContent = node.label;
       btn.append(icon, label);
 
+      if (behindCount > 0) {
+        const behind = document.createElement('span');
+        behind.className = 'branch-behind';
+        behind.setAttribute('aria-hidden', 'true');
+        behind.textContent = `↓${behindCount}`;
+        btn.appendChild(behind);
+      }
+
       if (node.isCurrent) {
         const badge = document.createElement('span');
         badge.className = 'branch-badge';
@@ -435,6 +462,7 @@ function renderBranchGroup(
   nodes: GitBranchTreeNode[],
   mainRoot: string,
   groupKey: string,
+  isRemote: boolean,
 ): HTMLDivElement {
   const wrap = document.createElement('div');
   wrap.className = 'branch-group';
@@ -446,6 +474,12 @@ function renderBranchGroup(
   toggle.className = 'group-toggle';
   toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', listId);
+  if (isRemote) {
+    setContext(toggle, {
+      webviewSection: 'remote-group',
+      mainRoot,
+    });
+  }
   toggle.addEventListener('click', () => toggleCollapsed(groupKey));
 
   const chev = document.createElement('span');
@@ -461,9 +495,15 @@ function renderBranchGroup(
       const empty = document.createElement('div');
       empty.className = 'empty-agents-row';
       empty.textContent = `No ${label.toLowerCase()} branches.`;
+      if (isRemote) {
+        setContext(empty, {
+          webviewSection: 'remote-group',
+          mainRoot,
+        });
+      }
       wrap.appendChild(empty);
     } else {
-      const list = renderBranchNodes(nodes, mainRoot, 0);
+      const list = renderBranchNodes(nodes, mainRoot, 0, isRemote);
       list.id = listId;
       wrap.appendChild(list);
     }
@@ -553,7 +593,14 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
     body.appendChild(note);
   } else {
     body.appendChild(
-      renderBranchGroup('Local', project.localCount, project.localBranches, project.mainRoot, `local:${project.mainRoot}`),
+      renderBranchGroup(
+        'Local',
+        project.localCount,
+        project.localBranches,
+        project.mainRoot,
+        `local:${project.mainRoot}`,
+        false,
+      ),
     );
     body.appendChild(
       renderBranchGroup(
@@ -562,6 +609,7 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
         project.remoteBranches,
         project.mainRoot,
         `remote:${project.mainRoot}`,
+        true,
       ),
     );
   }

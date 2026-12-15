@@ -39,11 +39,11 @@ test('buildBranchTree groups slash-separated local branches into folders and mar
   }
 });
 
-test('buildBranchTree groups remote branches under their remote prefix', () => {
+test('buildBranchTree groups remote branches under their remote prefix and preserves behindCount', () => {
   const mainRoot = path.resolve('/repos/app');
   const branches: BranchInfo[] = [
-    { name: 'master', remote: true, remoteName: 'origin', remoteRef: 'origin/master' },
-    { name: 'feature/diff', remote: true, remoteName: 'origin', remoteRef: 'origin/feature/diff' },
+    { name: 'master', remote: true, remoteName: 'origin', remoteRef: 'origin/master', behindCount: 3 },
+    { name: 'feature/diff', remote: true, remoteName: 'origin', remoteRef: 'origin/feature/diff', behindCount: 0 },
   ];
   const tree = buildBranchTree(branches, mainRoot, 'master', 'remote');
   assert.equal(tree.length, 1);
@@ -52,11 +52,19 @@ test('buildBranchTree groups remote branches under their remote prefix', () => {
   if (tree[0].kind === 'folder') {
     assert.equal(tree[0].children.length, 2);
     assert.equal(tree[0].children[0].kind, 'folder');
+    if (tree[0].children[0].kind === 'folder') {
+      const diffLeaf = tree[0].children[0].children[0];
+      assert.equal(diffLeaf.kind, 'branch');
+      if (diffLeaf.kind === 'branch') {
+        assert.equal(diffLeaf.behindCount, undefined);
+      }
+    }
     assert.equal(tree[0].children[1].kind, 'branch');
     if (tree[0].children[1].kind === 'branch') {
       assert.equal(tree[0].children[1].remote, true);
       assert.equal(tree[0].children[1].remoteRef, 'origin/master');
       assert.equal(tree[0].children[1].isCurrent, false);
+      assert.equal(tree[0].children[1].behindCount, 3);
     }
   }
 });

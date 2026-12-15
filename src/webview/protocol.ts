@@ -61,6 +61,8 @@ export interface GitBranchLeafView {
   /** True when checked out in a linked git worktree. */
   checkedOutInWorktree: boolean;
   checkedOutAt?: string;
+  /** Number of commits on the matching remote branch that need to be pulled into the local branch. */
+  behindCount?: number;
 }
 
 export type GitBranchTreeNode = GitBranchFolderView | GitBranchLeafView;
