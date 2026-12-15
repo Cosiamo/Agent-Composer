@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import {
+  checkAntigravityPresence,
   loadNodeSqlite,
   parseAntigravityAnnotation,
   parseAntigravityTimestamp,
@@ -185,6 +186,7 @@ test('readAntigravitySummariesDb reads WAL SQLite databases, detects subagents, 
   const idSubParentCol = uuid(11);
   const idSubTable = uuid(12);
   const idRawOnly = uuid(13);
+  const idRunning = uuid(14);
 
   const writer = new sqlite.DatabaseSync(dbPath);
   writer.exec('PRAGMA journal_mode = WAL;');
@@ -196,6 +198,8 @@ test('readAntigravitySummariesDb reads WAL SQLite databases, detects subagents, 
       step_count INTEGER NOT NULL DEFAULT 0,
       last_modified_time DATETIME NOT NULL,
       workspace_uris TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      not_fully_idle NUMERIC NOT NULL DEFAULT false,
       parent_conversation_id TEXT NOT NULL DEFAULT '',
       nesting_depth INTEGER NOT NULL DEFAULT 0,
       app_data_dir TEXT NOT NULL DEFAULT '',
@@ -209,27 +213,30 @@ test('readAntigravitySummariesDb reads WAL SQLite databases, detects subagents, 
 
   const insert = writer.prepare(`
     INSERT INTO conversation_summaries
-      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth, app_data_dir, raw_summary)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, not_fully_idle, parent_conversation_id, nesting_depth, app_data_dir, raw_summary)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insert.all(idMain, 'Main CLI thread', 'Hello', 12, '2026-12-14 17:41:30.3662267+00:00', JSON.stringify([uriA]), '', 0, 'antigravity-cli', null);
-  insert.all(idSubParentCol, 'Subagent 1', 'Task', 5, '2026-12-14 17:42:00+00:00', JSON.stringify([uriA]), idMain, 1, 'antigravity-cli', null);
-  insert.all(idSubTable, 'Subagent 2', 'Task', 5, '2026-12-14 17:42:05+00:00', JSON.stringify([uriA]), '', 0, 'antigravity-cli', null);
+  insert.all(idMain, 'Main CLI thread', 'Hello', 12, '2026-12-14 17:41:30.3662267+00:00', JSON.stringify([uriA]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli', null);
+  insert.all(idSubParentCol, 'Subagent 1', 'Task', 5, '2026-12-14 17:42:00+00:00', JSON.stringify([uriA]), 'CASCADE_RUN_STATUS_IDLE', 0, idMain, 1, 'antigravity-cli', null);
+  insert.all(idSubTable, 'Subagent 2', 'Task', 5, '2026-12-14 17:42:05+00:00', JSON.stringify([uriA]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli', null);
   writer.prepare('INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)').all(idSubTable, idMain);
 
   const rawBlob = encodeCascadeSummary({ title: 'From raw_summary blob', stepCount: 6, workspaceUris: [uriA] });
-  insert.all(idRawOnly, '', '', 6, '2026-12-14 17:43:00+00:00', '[]', '', 0, 'antigravity-cli', rawBlob);
+  insert.all(idRawOnly, '', '', 6, '2026-12-14 17:43:00+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli', rawBlob);
+  insert.all(idRunning, 'Active turn', 'Working', 10, '2026-12-14 17:44:00+00:00', JSON.stringify([uriA]), 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, 'antigravity-cli', null);
 
   // Read while writer is still open (WAL frames active!)
   const res = readAntigravitySummariesDb(dbPath);
   assert.equal(res.ok, true);
   assert.equal(res.summaries.get(idMain)?.title, 'Main CLI thread');
   assert.equal(res.summaries.get(idMain)?.isSubagent, false);
+  assert.equal(res.summaries.get(idMain)?.isRunning, false);
   assert.equal(res.summaries.get(idMain)?.modified, 1797270090366);
   assert.equal(res.summaries.get(idSubParentCol)?.isSubagent, true);
   assert.equal(res.summaries.get(idSubTable)?.isSubagent, true);
   assert.equal(res.summaries.get(idRawOnly)?.title, 'From raw_summary blob');
   assert.deepEqual(res.summaries.get(idRawOnly)?.workspaceUris, [uriA]);
+  assert.equal(res.summaries.get(idRunning)?.isRunning, true);
 
   // Simulate Node < 22.5 without node:sqlite
   const noSqlite = readAntigravitySummariesDb(dbPath, null);
@@ -272,6 +279,20 @@ test('readAntigravityConversationDbMeta reads trajectory_metadata_blob, steps, a
 
   const subMeta = readAntigravityConversationDbMeta(subId, writeConvDb(subId, true));
   assert.equal(subMeta?.isSubagent, true);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('checkAntigravityPresence reports missing or unlocked lockfiles safely', async () => {
+  const dir = tempDir();
+  const id = uuid(25);
+  assert.equal(await checkAntigravityPresence(dir, id, 'win32'), 'missing');
+  assert.equal(await checkAntigravityPresence(dir, id, 'linux'), 'missing');
+
+  fs.mkdirSync(path.join(dir, 'presence'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'presence', `${id}.lock`), '');
+  assert.equal(await checkAntigravityPresence(dir, id, 'win32'), 'unlocked');
+  assert.equal(await checkAntigravityPresence(dir, id, 'linux'), 'missing');
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { HarnessId } from '../types';
 import {
+  checkAntigravityPresence,
   parseAntigravityAnnotation,
   parseJetboxSummariesProto,
   readAntigravityConversationDbMeta,
@@ -514,6 +515,10 @@ export class SessionDiscovery {
         }
       }
       if (!matchedCwd) return undefined;
+
+      const presence = await checkAntigravityPresence(this.homes.antigravity, id);
+      if (presence === 'locked') return undefined;
+      if (summary.isRunning && presence !== 'unlocked') return undefined;
 
       const annotation = await this.readCachedAntigravityAnnotation(id);
       if (annotation?.archived) return undefined;

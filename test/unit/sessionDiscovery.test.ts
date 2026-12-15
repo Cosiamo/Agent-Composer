@@ -330,9 +330,10 @@ test('SessionDiscovery discovers Antigravity CLI sessions via conversation_summa
   const idMissingFile = uuid(37);
   const idOther = uuid(38);
   const claudeId = uuid(39);
+  const idRunning = uuid(41);
 
   // Create backing CLI conversation files for local CLI sessions (not for idMissingFile)
-  for (const id of [idMain, idSubdir, idWt, idSubagent, idArchived, idEmpty, idAppOnly, idOther]) {
+  for (const id of [idMain, idSubdir, idWt, idSubagent, idArchived, idEmpty, idAppOnly, idOther, idRunning]) {
     fs.writeFileSync(path.join(agyHome, 'conversations', `${id}.db`), '');
   }
 
@@ -349,6 +350,8 @@ test('SessionDiscovery discovers Antigravity CLI sessions via conversation_summa
       step_count INTEGER NOT NULL DEFAULT 0,
       last_modified_time DATETIME NOT NULL,
       workspace_uris TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      not_fully_idle NUMERIC NOT NULL DEFAULT false,
       parent_conversation_id TEXT NOT NULL DEFAULT '',
       nesting_depth INTEGER NOT NULL DEFAULT 0,
       app_data_dir TEXT NOT NULL DEFAULT ''
@@ -356,23 +359,24 @@ test('SessionDiscovery discovers Antigravity CLI sessions via conversation_summa
   `);
   const insert = writer.prepare(`
     INSERT INTO conversation_summaries
-      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth, app_data_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, not_fully_idle, parent_conversation_id, nesting_depth, app_data_dir)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const now = Date.now();
   const iso = (deltaMs: number) => new Date(now + deltaMs).toISOString().replace('T', ' ').replace('Z', '+00:00');
   const uri = (p: string) => pathToFileURL(p).href;
 
-  insert.all(idMain, 'Antigravity root task', 'Root prompt', 10, iso(-10_000), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
-  insert.all(idSubdir, '', 'API subdir prompt', 6, iso(-4_000), JSON.stringify([uri(other), uri(subdir)]), '', 0, 'antigravity-cli');
-  insert.all(idWt, 'Worktree task', 'WT prompt', 8, iso(-2_000), JSON.stringify([uri(nestedWt)]), '', 0, 'antigravity-cli');
-  insert.all(idSubagent, 'Subagent task', 'Child', 5, iso(-1_000), JSON.stringify([uri(repo)]), idMain, 1, 'antigravity-cli');
-  insert.all(idArchived, 'Archived chat', 'Archived', 5, iso(-1_000), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
-  insert.all(idEmpty, 'Empty chat', '', 0, iso(-1_000), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
-  insert.all(idAppOnly, 'Desktop App chat', 'Desktop', 12, iso(-1_000), JSON.stringify([uri(repo)]), '', 0, 'antigravity');
-  insert.all(idMissingFile, 'Deleted CLI chat', 'Deleted', 9, iso(-1_000), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
-  insert.all(idOther, 'Other repo chat', 'Other', 9, iso(-1_000), JSON.stringify([uri(other)]), '', 0, 'antigravity-cli');
+  insert.all(idMain, 'Antigravity root task', 'Root prompt', 10, iso(-10_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idSubdir, '', 'API subdir prompt', 6, iso(-4_000), JSON.stringify([uri(other), uri(subdir)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idWt, 'Worktree task', 'WT prompt', 8, iso(-2_000), JSON.stringify([uri(nestedWt)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idSubagent, 'Subagent task', 'Child', 5, iso(-1_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, idMain, 1, 'antigravity-cli');
+  insert.all(idArchived, 'Archived chat', 'Archived', 5, iso(-1_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idEmpty, 'Empty chat', '', 0, iso(-1_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idAppOnly, 'Desktop App chat', 'Desktop', 12, iso(-1_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity');
+  insert.all(idMissingFile, 'Deleted CLI chat', 'Deleted', 9, iso(-1_000), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idOther, 'Other repo chat', 'Other', 9, iso(-1_000), JSON.stringify([uri(other)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(idRunning, 'Currently running chat', 'Running', 15, iso(-500), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, 'antigravity-cli');
 
   // Also seed a Claude session between idSubdir and idMain to verify merged newest-first ordering
   writeClaude(
@@ -405,16 +409,20 @@ test('SessionDiscovery discovers Antigravity CLI sessions via conversation_summa
 
   assert.deepEqual(wtList.map((s) => s.id), [idWt], 'Nested worktree claims its own Antigravity session');
 
-  // Rename via annotations/<id>.pbtxt AND insert a new WAL row while writer remains open
+  // Rename via annotations/<id>.pbtxt, transition idRunning to IDLE, AND insert a new WAL row while writer remains open
   fs.writeFileSync(path.join(agyHome, 'annotations', `${idMain}.pbtxt`), 'title:"Renamed root task"\n');
+  writer
+    .prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0 WHERE conversation_id = ?")
+    .all(idRunning);
   const idNewWal = uuid(40);
   fs.writeFileSync(path.join(agyHome, 'conversations', `${idNewWal}.db`), '');
-  insert.all(idNewWal, 'Live WAL session', 'WAL prompt', 2, iso(-500), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
+  insert.all(idNewWal, 'Live WAL session', 'WAL prompt', 2, iso(-200), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
 
   const second = await discovery.discover(projects);
   const updatedMain = second.get('main') ?? [];
   assert.equal(updatedMain[0].id, idNewWal);
   assert.equal(updatedMain[0].title, 'Live WAL session');
+  assert.equal(updatedMain[1].id, idRunning, 'Session appears once it finishes running and becomes idle');
   assert.equal(updatedMain.find((s) => s.id === idMain)?.title, 'Renamed root task');
 
   writer.close();

@@ -12,7 +12,34 @@ export interface AntigravitySummaryEntry {
   stepCount?: number;
   modified?: number;
   isSubagent?: boolean;
+  isRunning?: boolean;
   appDataDir?: string;
+}
+
+export type AntigravityPresenceState = 'locked' | 'unlocked' | 'missing';
+
+/**
+ * Checks whether an Antigravity CLI conversation's presence lockfile (`presence/<id>.lock`) is
+ * currently held by an active `agy` process.
+ * On Windows, `agy` holds a mandatory OS lock (`LockFileEx`) so reading the lockfile fails with `EBUSY`.
+ * On POSIX, `flock` is advisory so we return `'missing'` and rely on `conversation_summaries.db` status.
+ */
+export async function checkAntigravityPresence(
+  antigravityHome: string,
+  id: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<AntigravityPresenceState> {
+  if (platform !== 'win32') return 'missing';
+  const lockPath = path.join(antigravityHome, 'presence', `${id}.lock`);
+  try {
+    await fs.promises.readFile(lockPath);
+    return 'unlocked';
+  } catch (err: any) {
+    const code = err?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+    if (code === 'EBUSY' || code === 'EACCES' || code === 'EPERM') return 'locked';
+    return 'missing';
+  }
 }
 
 export interface AntigravityAnnotation {
@@ -227,6 +254,7 @@ export function parseCascadeSummaryProto(id: string, buf: Uint8Array): Antigravi
   let preview: string | undefined;
   let stepCount: number | undefined;
   let modified: number | undefined;
+  let isRunning: boolean | undefined;
   const workspaceUris: string[] = [];
 
   for (const f of decodeProtoFields(buf)) {
@@ -238,6 +266,8 @@ export function parseCascadeSummaryProto(id: string, buf: Uint8Array): Antigravi
       if (Number.isSafeInteger(n) && n >= 0) stepCount = n;
     } else if (f.field === 3 && f.bytes) {
       modified = decodeTimestampMs(f.bytes);
+    } else if (f.field === 5 && f.varint !== undefined) {
+      if (f.varint === 2n) isRunning = true;
     } else if (f.field === 9 && f.bytes) {
       decodeWorkspaceMessage(f.bytes, workspaceUris);
     } else if (f.field === 15 && f.bytes) {
@@ -254,7 +284,7 @@ export function parseCascadeSummaryProto(id: string, buf: Uint8Array): Antigravi
     }
   }
 
-  return { id, workspaceUris, title, preview, stepCount, modified };
+  return { id, workspaceUris, title, preview, stepCount, modified, ...(isRunning ? { isRunning } : {}) };
 }
 
 /**
@@ -345,6 +375,8 @@ export function readAntigravitySummariesDb(
       'step_count',
       'last_modified_time',
       'workspace_uris',
+      'status',
+      'not_fully_idle',
       'parent_conversation_id',
       'nesting_depth',
       'app_data_dir',
@@ -372,6 +404,10 @@ export function readAntigravitySummariesDb(
       const parentId = typeof row.parent_conversation_id === 'string' ? row.parent_conversation_id.trim() : '';
       const nestingDepth = typeof row.nesting_depth === 'number' ? row.nesting_depth : 0;
       const isSubagent = !!parentId || nestingDepth > 0 || childIds.has(id);
+      const statusStr = typeof row.status === 'string' ? row.status.trim() : '';
+      const notFullyIdle =
+        row.not_fully_idle === 1 || row.not_fully_idle === true || row.not_fully_idle === 'true';
+      const isRunning = statusStr === 'CASCADE_RUN_STATUS_RUNNING' || notFullyIdle;
       const stepCount =
         typeof row.step_count === 'number' && Number.isFinite(row.step_count)
           ? row.step_count
@@ -386,6 +422,7 @@ export function readAntigravitySummariesDb(
         stepCount,
         modified: parseAntigravityTimestamp(row.last_modified_time) ?? rawSummaryParsed?.modified,
         isSubagent,
+        isRunning,
         appDataDir,
       });
     }

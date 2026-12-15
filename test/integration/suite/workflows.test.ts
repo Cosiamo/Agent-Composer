@@ -493,10 +493,11 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
   const agySubId = uuid(3);
   const agyAppId = uuid(4);
   const agyOtherId = uuid(5);
+  const agyRunningId = uuid(6);
 
   const agyMainFile = path.join(convDir, `${agyMainId}.db`);
   const agyDismissFile = path.join(convDir, `${agyDismissId}.db`);
-  for (const id of [agyMainId, agyDismissId, agySubId, agyAppId, agyOtherId]) {
+  for (const id of [agyMainId, agyDismissId, agySubId, agyAppId, agyOtherId, agyRunningId]) {
     fs.writeFileSync(path.join(convDir, `${id}.db`), '');
   }
 
@@ -537,6 +538,8 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
       step_count INTEGER NOT NULL DEFAULT 0,
       last_modified_time DATETIME NOT NULL,
       workspace_uris TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      not_fully_idle NUMERIC NOT NULL DEFAULT false,
       parent_conversation_id TEXT NOT NULL DEFAULT '',
       nesting_depth INTEGER NOT NULL DEFAULT 0,
       app_data_dir TEXT NOT NULL DEFAULT ''
@@ -544,20 +547,21 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
   `);
   const insert = db.prepare(`
     INSERT INTO conversation_summaries
-      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth, app_data_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, not_fully_idle, parent_conversation_id, nesting_depth, app_data_dir)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insert.all(agyMainId, 'Antigravity audit session', 'Audit Antigravity', 6, iso(100), JSON.stringify([uri(repo)]), '', 0, 'antigravity-cli');
-  insert.all(agyDismissId, 'Antigravity subdir session', 'Subdir work', 4, iso(200), JSON.stringify([uri(repoSrc)]), '', 0, 'antigravity-cli');
-  insert.all(agySubId, 'Antigravity subagent', 'Subagent work', 4, iso(50), JSON.stringify([uri(repo)]), agyMainId, 1, 'antigravity-cli');
-  insert.all(agyAppId, 'Antigravity Desktop App', 'Desktop work', 4, iso(50), JSON.stringify([uri(repo)]), '', 0, 'antigravity');
-  insert.all(agyOtherId, 'Unrelated Antigravity', 'Other repo', 4, iso(50), JSON.stringify([uri(otherRepo)]), '', 0, 'antigravity-cli');
+  insert.all(agyMainId, 'Antigravity audit session', 'Audit Antigravity', 6, iso(100), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agyDismissId, 'Antigravity subdir session', 'Subdir work', 4, iso(200), JSON.stringify([uri(repoSrc)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agySubId, 'Antigravity subagent', 'Subagent work', 4, iso(50), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, agyMainId, 1, 'antigravity-cli');
+  insert.all(agyAppId, 'Antigravity Desktop App', 'Desktop work', 4, iso(50), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity');
+  insert.all(agyOtherId, 'Unrelated Antigravity', 'Other repo', 4, iso(50), JSON.stringify([uri(otherRepo)]), 'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 'antigravity-cli');
+  insert.all(agyRunningId, 'Active running session', 'Still running', 8, iso(20), JSON.stringify([uri(repo)]), 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, 'antigravity-cli');
   db.close();
 
   const project = await api.projects.addFolder(repo);
   await api.agents.refreshDiscovered(api.projects.list());
 
-  // 1. Both CLI Antigravity sessions appear as Closed; subagent, desktop-app, and unrelated sessions are excluded
+  // 1. Both idle CLI Antigravity sessions appear as Closed; running, subagent, desktop-app, and unrelated sessions are excluded
   let state = api.sidebar.buildState();
   let projView = state.agentProjects.find((p) => p.id === project.id)!;
   const agyMainView = projView.agents.find((a) => a.id === externalAgentId('antigravity', agyMainId));
@@ -571,6 +575,7 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
   assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agySubId)));
   assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyAppId)));
   assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyOtherId)));
+  assert.ok(!projView.agents.some((a) => a.id === externalAgentId('antigravity', agyRunningId)));
 
   // 2. Copy Output and View Usage work directly on discovered Antigravity session before resuming
   let copied = '';
