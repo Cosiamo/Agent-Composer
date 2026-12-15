@@ -81,7 +81,8 @@ export interface GitProjectView {
 export interface SidebarState {
   mode: ViewMode;
   agentProjects: AgentProjectView[];
-  gitProjects: GitProjectView[];
+  /** Selected repository's Git tree when `mode === 'git'`. */
+  gitProject?: GitProjectView;
 }
 
 export type ExtensionToWebviewMessage = { type: 'state'; state: SidebarState };
@@ -93,5 +94,7 @@ export type WebviewToExtensionMessage =
   | { type: 'openDiff'; projectId: string }
   | { type: 'activateAgent'; agentId: string }
   | { type: 'showOlderSessions'; projectId: string }
+  | { type: 'openGitTree'; mainRoot: string }
+  | { type: 'showAgentView' }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string };

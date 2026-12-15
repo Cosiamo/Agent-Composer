@@ -69,6 +69,20 @@ async function main(): Promise<void> {
   git(repo, 'checkout', 'master');
   git(repo, 'branch', '-D', 'feature/remote-only');
 
+  const secondRepo = path.join(work, 'second-repo');
+  fs.mkdirSync(secondRepo, { recursive: true });
+  git(secondRepo, 'init', '-b', 'main');
+  git(secondRepo, 'config', 'user.email', 'test@example.com');
+  git(secondRepo, 'config', 'user.name', 'Test');
+  git(secondRepo, 'config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(secondRepo, 'README.md'), '# Second Repo\n');
+  git(secondRepo, 'add', '.');
+  git(secondRepo, 'commit', '-m', 'Initial commit');
+  git(secondRepo, 'branch', 'dev');
+
+  const plainDir = path.join(work, 'plain-folder');
+  fs.mkdirSync(plainDir, { recursive: true });
+
   const mockCli = writeMockHarness(work);
   const claudeHome = path.join(work, 'claude-home');
   const codexHome = path.join(work, 'codex-home');
@@ -111,6 +125,8 @@ async function main(): Promise<void> {
       ],
       extensionTestsEnv: {
         AC_TEST_REPO: repo,
+        AC_TEST_REPO_2: secondRepo,
+        AC_TEST_PLAIN_DIR: plainDir,
         AC_TEST_WORK: work,
         CLAUDE_CONFIG_DIR: claudeHome,
         CODEX_HOME: codexHome,

@@ -24,12 +24,11 @@ import {
   openFolderWindow,
   openProjectWindowCommand,
 } from './vscode/commands/branches';
-import { resolveAgentId } from './vscode/commands/context';
+import { resolveAgentId, resolveGitRepoRoot } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
 import { newAgentCommand, openAgentOnBranchCommand } from './vscode/commands/newAgent';
 import { addProjectFlow, removeProjectFlow } from './vscode/commands/projects';
 import { sendSelectionCommand } from './vscode/commands/sendSelection';
-import type { ViewMode } from './webview/protocol';
 
 export interface AgentComposerApi {
   windowId: string;
@@ -43,8 +42,6 @@ export interface AgentComposerApi {
   sidebar: SidebarViewProvider;
   usagePanel: UsagePanelManager;
 }
-
-const VIEW_MODE_KEY = 'agentComposer.viewMode';
 
 function guarded<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R | undefined> {
   return async (...args: A) => {
@@ -78,13 +75,10 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
     { getProjects: () => projects.list() },
   );
 
-  // Default to Agent View; remember last view mode globally.
-  const savedMode = ctx.globalState.get<ViewMode>(VIEW_MODE_KEY);
-  const initialMode: ViewMode = savedMode === 'git' ? 'git' : 'agent';
-  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents, initialMode);
+  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents);
   const usagePanel = new UsagePanelManager(agents);
 
-  await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', initialMode);
+  await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
 
   ctx.subscriptions.push(
     state,
@@ -160,12 +154,13 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   const register = (id: string, fn: (...args: any[]) => Promise<unknown>) =>
     ctx.subscriptions.push(vscode.commands.registerCommand(id, guarded(fn)));
 
-  for (const mode of ['agent', 'git'] as const) {
-    register(mode === 'agent' ? 'agentComposer.showAgentView' : 'agentComposer.showGitView', async () => {
-      await sidebar.setMode(mode);
-      await ctx.globalState.update(VIEW_MODE_KEY, mode);
-    });
-  }
+  register('agentComposer.showAgentView', async () => {
+    await sidebar.showAgentView();
+  });
+  register('agentComposer.showGitView', async (arg?: unknown) => {
+    const mainRoot = await resolveGitRepoRoot(projects, arg);
+    if (mainRoot) await sidebar.showGitTree(mainRoot);
+  });
 
   register('agentComposer.addProject', () =>
     addProjectFlow({ projects, context, memento: ctx.globalState }),

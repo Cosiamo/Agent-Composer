@@ -25,7 +25,7 @@ export async function checkoutBranchCommand(
 ): Promise<void> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch) {
-    throw new Error('Right-click a branch in Git View to check it out.');
+    throw new Error("Right-click a branch in a project's Git Tree to check it out.");
   }
   try {
     await switchBranch(ctx.mainRoot, {
@@ -45,7 +45,7 @@ export async function openBranchWorktreeCommand(
 ): Promise<string> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch) {
-    throw new Error('Right-click a branch in Git View to open it as a worktree.');
+    throw new Error("Right-click a branch in a project's Git Tree to open it as a worktree.");
   }
   const override = vscode.workspace.getConfiguration('agentComposer').get<string>('worktreesFolder')?.trim() || undefined;
   const result = await addWorktree(ctx.mainRoot, {

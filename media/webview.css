@@ -202,8 +202,8 @@ button:focus-visible {
 
 .icon-btn {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
   border-radius: 3px;
   display: inline-flex;
   align-items: center;
@@ -378,6 +378,78 @@ button:focus-visible {
   color: var(--vscode-textLink-activeForeground);
 }
 
+/* Single-project Git Tree view */
+.git-view-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--vscode-sideBar-background);
+  border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, transparent));
+  padding: 4px 6px 6px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-view-nav {
+  display: flex;
+  align-items: center;
+}
+
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 26px;
+  min-inline-size: 24px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 3px;
+  color: var(--vscode-foreground);
+  font-weight: 500;
+}
+
+.back-btn:hover,
+.back-btn:focus-visible {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.back-icon {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--vscode-icon-foreground);
+}
+
+.git-project-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 26px;
+  padding: 2px 2px 0 6px;
+  border-radius: 2px;
+}
+
+.git-project-header:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.git-project-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.git-project-title {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Git View: Local and Remote branch groups */
 .branch-group {
   margin: 1px 0;
@@ -386,7 +458,7 @@ button:focus-visible {
 .group-toggle {
   width: 100%;
   min-block-size: 24px;
-  padding: 1px 8px 1px 16px;
+  padding: 1px 8px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -409,7 +481,7 @@ button:focus-visible {
   padding-top: 2px;
   padding-bottom: 2px;
   padding-right: 8px;
-  padding-left: calc(22px + var(--depth, 0) * 14px);
+  padding-left: calc(16px + var(--depth, 0) * 14px);
   display: flex;
   align-items: center;
   gap: 5px;

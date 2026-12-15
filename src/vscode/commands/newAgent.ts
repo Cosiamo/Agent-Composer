@@ -316,12 +316,12 @@ export async function newAgentCommand(deps: NewAgentDeps, arg?: unknown): Promis
   return record;
 }
 
-/** Invoked from a branch row in Git View: skips project & branch selection and opens an agent on that branch. */
+/** Invoked from a branch row in Git Tree: skips project & branch selection and opens an agent on that branch. */
 export async function openAgentOnBranchCommand(deps: NewAgentDeps, arg?: unknown): Promise<AgentRecord | undefined> {
   const ui = deps.ui ?? defaultUi;
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch) {
-    throw new Error('Right-click a branch in Git View to open an agent on it.');
+    throw new Error("Right-click a branch in a project's Git Tree to open an agent on it.");
   }
   const project = (await deps.projects.addFolder(ctx.mainRoot));
   const worktrees = await listWorktrees(project.mainRoot);
