@@ -8,14 +8,17 @@ import {
   addWorktree,
   branchSlug,
   checkoutBranchFolder,
+  createBranchAtCommit,
   currentBranch,
   defaultBranch,
   defaultWorktreePath,
   detachWorktree,
   fetchRemotes,
+  getCommitDetails,
   isDirty,
   listAllBranches,
   listBranches,
+  listCommitLog,
   listWorktrees,
   pullRemoteBranch,
   removeWorktreeRobust,
@@ -443,6 +446,100 @@ test('fetchRemotes updates remote refs and listAllBranches computes behindCount 
     branches = await listAllBranches(local);
     assert.equal(branches.local.find((b) => b.name === 'master')?.behindCount, 3);
     assert.equal(branches.remote.find((b) => b.remoteRef === 'origin/master')?.behindCount, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('listCommitLog, getCommitDetails, and createBranchAtCommit inspect commits, merges, refs, and worktrees', async () => {
+  // Unborn HEAD repository returns empty commit log cleanly
+  const unbornDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-log-unborn-')));
+  try {
+    git(unbornDir, 'init', '-b', 'master');
+    assert.deepEqual(await listCommitLog(unbornDir), { commits: [], hasMore: false });
+  } finally {
+    fs.rmSync(unbornDir, { recursive: true, force: true });
+  }
+
+  const { dir, repo } = makeRepo();
+  try {
+    const rootSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'tag', 'v0.1.0');
+
+    // Create feature branch with a multi-line message + new file + rename, then merge into master
+    git(repo, 'checkout', '-b', 'feature/graph');
+    fs.writeFileSync(path.join(repo, 'feat.txt'), 'f1\nf2\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'Add graph feature', '-m', 'Detailed body line 1\nDetailed body line 2');
+    const featSha = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', 'master');
+    fs.writeFileSync(path.join(repo, 'main.txt'), 'm1\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'Mainline commit');
+    git(repo, 'merge', '--no-ff', 'feature/graph', '-m', 'Merge feature/graph into master');
+    const mergeSha = git(repo, 'rev-parse', 'HEAD');
+
+    // Also add an unmerged side branch checked out in a linked worktree + a remote ref
+    git(repo, 'branch', 'feature/wt-branch', rootSha);
+    const wtPath = defaultWorktreePath(repo, 'feature/wt-branch');
+    await addWorktree(repo, { branch: 'feature/wt-branch', path: wtPath });
+    fs.writeFileSync(path.join(wtPath, 'wt.txt'), 'worktree\n');
+    git(wtPath, 'add', '.');
+    git(wtPath, 'commit', '-m', 'Worktree side commit');
+    const wtSha = git(wtPath, 'rev-parse', 'HEAD');
+
+    git(repo, 'update-ref', 'refs/remotes/origin/master', mergeSha);
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master');
+
+    // All branches scope includes merge, feature, mainline, worktree branch, and root
+    const allPage = await listCommitLog(repo, { scope: 'all', limit: 20 });
+    assert.equal(allPage.hasMore, false);
+    assert.equal(allPage.commits.length, 5);
+    const mergeEntry = allPage.commits.find((c) => c.hash === mergeSha)!;
+    assert.equal(mergeEntry.parents.length, 2);
+    assert.ok(mergeEntry.refs.some((r) => r.kind === 'local' && r.name === 'master' && r.isHead));
+    assert.ok(mergeEntry.refs.some((r) => r.kind === 'remote' && r.name === 'origin/master'));
+    assert.ok(!mergeEntry.refs.some((r) => r.name.endsWith('/HEAD')), 'Skips origin/HEAD alias');
+
+    const wtEntry = allPage.commits.find((c) => c.hash === wtSha)!;
+    assert.ok(wtEntry.refs.some((r) => r.kind === 'local' && r.name === 'feature/wt-branch' && r.isWorktree));
+
+    const rootEntry = allPage.commits.find((c) => c.hash === rootSha)!;
+    assert.ok(rootEntry.refs.some((r) => r.kind === 'tag' && r.name === 'v0.1.0'));
+
+    // Current scope excludes the unmerged worktree branch commit
+    const currentPage = await listCommitLog(repo, { scope: 'current', limit: 20 });
+    assert.equal(currentPage.commits.length, 4);
+    assert.ok(!currentPage.commits.some((c) => c.hash === wtSha));
+
+    // Pagination sets hasMore when more commits exist
+    const paged = await listCommitLog(repo, { scope: 'all', limit: 2 });
+    assert.equal(paged.commits.length, 2);
+    assert.equal(paged.hasMore, true);
+
+    // getCommitDetails returns full body + file stats for normal, merge (first-parent), and root commits
+    const featDetails = await getCommitDetails(repo, featSha);
+    assert.equal(featDetails.subject, 'Add graph feature');
+    assert.equal(featDetails.body, 'Detailed body line 1\nDetailed body line 2');
+    assert.deepEqual(featDetails.files, [{ status: 'A', path: 'feat.txt', added: 2, removed: 0 }]);
+
+    const mergeDetails = await getCommitDetails(repo, mergeSha);
+    assert.equal(mergeDetails.parents.length, 2);
+    assert.deepEqual(mergeDetails.files, [{ status: 'A', path: 'feat.txt', added: 2, removed: 0 }]);
+
+    const rootDetails = await getCommitDetails(repo, rootSha);
+    assert.deepEqual(rootDetails.parents, []);
+    assert.deepEqual(rootDetails.files, [{ status: 'A', path: 'a.txt', added: 3, removed: 0 }]);
+
+    // createBranchAtCommit creates a branch at any historical commit without changing HEAD
+    await createBranchAtCommit(repo, 'feature/from-root', rootSha);
+    assert.equal(await currentBranch(repo), 'master');
+    assert.equal(git(repo, 'rev-parse', 'refs/heads/feature/from-root'), rootSha);
+    await assert.rejects(() => createBranchAtCommit(repo, 'feature/from-root', rootSha), /already exists/i);
+    await assert.rejects(() => createBranchAtCommit(repo, '-bad', rootSha), /invalid branch/i);
+
+    await removeWorktreeRobust(repo, wtPath, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

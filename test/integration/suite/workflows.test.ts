@@ -14,6 +14,13 @@ import {
   resumeAgentCommand,
   viewAgentUsageCommand,
 } from '../../../src/vscode/commands/agentActions';
+import {
+  copyCommitHashCommand,
+  copyCommitMessageCommand,
+  createBranchFromCommitCommand,
+  openCommitChangesCommand,
+  openCommitFileDiffCommand,
+} from '../../../src/vscode/commands/commits';
 import { openUncommittedChanges } from '../../../src/vscode/commands/diff';
 import { startAgent } from '../../../src/vscode/commands/newAgent';
 import { removeProjectFlow } from '../../../src/vscode/commands/projects';
@@ -755,4 +762,119 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
   assert.ok(!projView.agents.some((a) => a.id === promoted.id || a.id === agyMainView.id));
 
   await api.projects.remove(project.id);
+});
+
+test('switches from Git Branch View to Git Tree commit graph, toggles scope, inspects diffs, copies hash/message, and creates branch from commit', async () => {
+  const api = await getApi();
+  const repo = process.env.AC_TEST_REPO!;
+  const project = await api.projects.addFolder(repo);
+  const createdBranch = 'feature/from-graph-test';
+
+  try {
+    await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: repo });
+    const initialState = api.sidebar.buildState();
+    assert.equal(initialState.mode, 'git');
+    assert.equal(initialState.gitProject?.subView, 'branches');
+    assert.equal(initialState.gitProject?.commitGraph, undefined);
+
+    // Switch to Git Tree commit graph (defaults to all branches)
+    await api.sidebar.setGitSubView('tree');
+    const allState = api.sidebar.buildState();
+    assert.equal(api.sidebar.subView, 'tree');
+    assert.equal(allState.gitProject?.subView, 'tree');
+    assert.ok(allState.gitProject?.commitGraph);
+    assert.equal(allState.gitProject.commitGraph.scope, 'all');
+    const allRows = allState.gitProject.commitGraph.rows;
+    assert.ok(allRows.length >= 3, 'All-branches graph includes master and feature branch commits');
+    assert.ok(allState.gitProject.commitGraph.maxColumns >= 2, 'Graph lays out multiple lanes across branches');
+    const headRow = allRows.find((r) => r.isHead);
+    assert.ok(headRow, 'Marks HEAD commit');
+    assert.ok(headRow.refs.some((r) => r.isHead && r.name === 'master'));
+    assert.ok(
+      allRows.some((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test')),
+      'Includes non-current branch commit in all-branches scope',
+    );
+
+    // Toggle scope to Current branch only
+    await api.sidebar.setGitTreeScope('current');
+    const currentState = api.sidebar.buildState();
+    assert.ok(currentState.gitProject?.commitGraph);
+    assert.equal(currentState.gitProject.commitGraph.scope, 'current');
+    const currentRows = currentState.gitProject.commitGraph.rows;
+    assert.ok(currentRows.length < allRows.length, 'Current-branch scope filters out unmerged branch commits');
+    assert.ok(!currentRows.some((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test')));
+
+    // Switch back to All branches
+    await api.sidebar.setGitTreeScope('all');
+    const restoredGraph = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.ok(restoredGraph);
+    const targetRow = restoredGraph.rows.find((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test'))!;
+    assert.ok(targetRow);
+
+    // Copy commit hash and commit message
+    let copiedHash = '';
+    const returnedHash = await copyCommitHashCommand({ hash: targetRow.hash }, async (txt) => {
+      copiedHash = txt;
+    });
+    assert.equal(returnedHash, targetRow.hash);
+    assert.equal(copiedHash, targetRow.hash);
+
+    let copiedMessage = '';
+    const returnedMsg = await copyCommitMessageCommand({ mainRoot: repo, hash: targetRow.hash }, async (txt) => {
+      copiedMessage = txt;
+    });
+    assert.equal(returnedMsg, targetRow.subject);
+    assert.equal(copiedMessage, targetRow.subject);
+
+    // Open single-file commit diff and multi-file commit changes viewer
+    assert.equal(
+      await openCommitFileDiffCommand({
+        mainRoot: repo,
+        hash: targetRow.hash,
+        parentHash: targetRow.parents[0],
+        status: 'M',
+        path: 'src/feature.ts',
+      }),
+      true,
+    );
+    assert.equal(await openCommitChangesCommand({ mainRoot: repo, hash: targetRow.hash }), true);
+
+    // Create a new branch from commit without switching HEAD
+    const branch = await createBranchFromCommitCommand(
+      {
+        projects: api.projects,
+        agents: api.agents,
+        refreshCommitGraph: () => api.sidebar.refreshCommitGraph(),
+        promptBranchName: async () => createdBranch,
+        notifyCreated: async () => undefined,
+      },
+      { mainRoot: repo, hash: targetRow.hash, shortHash: targetRow.shortHash },
+    );
+    assert.equal(branch, createdBranch);
+    assert.equal(await currentBranch(repo), 'master');
+
+    const afterBranchState = api.sidebar.buildState();
+    assert.ok(afterBranchState.gitProject?.commitGraph);
+    const updatedRow = afterBranchState.gitProject.commitGraph.rows.find((r) => r.hash === targetRow.hash);
+    assert.ok(
+      updatedRow?.refs.some((ref) => ref.kind === 'local' && ref.name === createdBranch),
+      'New branch ref immediately appears on the commit in Git Tree',
+    );
+    assert.ok(flattenBranchNames(afterBranchState.gitProject.localBranches).includes(createdBranch));
+
+    // Switch back to Branches tab and then Agent View
+    await api.sidebar.setGitSubView('branches');
+    assert.equal(api.sidebar.buildState().gitProject?.subView, 'branches');
+    await api.sidebar.showAgentView();
+    assert.equal(api.sidebar.mode, 'agent');
+  } finally {
+    await api.sidebar.showAgentView();
+    try {
+      await runGit(repo, ['branch', '-D', createdBranch]);
+    } catch {
+      // Ignore if test failed before creating branch
+    }
+    await api.projects.refreshGit();
+    if (api.projects.get(project.id)) await api.projects.remove(project.id);
+  }
 });

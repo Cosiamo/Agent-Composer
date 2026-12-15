@@ -2,19 +2,27 @@ import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import type { AgentStatus } from '../types';
 import { buildBranchTree } from '../core/branchTree';
+import { layoutCommitGraph } from '../core/commitGraph';
+import { getCommitDetails, listCommitLog, type CommitGraphScope } from '../core/git';
 import { HARNESS_ICON_DIR, harnessIconFile, type IconTheme } from '../core/harnessIcons';
+import { samePath } from '../core/paths';
 import { DEFAULT_VISIBLE_EXTERNAL_SESSIONS, previousBranchNotice } from '../core/sessionDiscovery';
 import { timeAgo } from '../core/sessions';
 import { STATUS_LABELS } from '../core/status';
 import type {
   AgentItemView,
   AgentProjectView,
+  GitCommitDetailsView,
+  GitCommitRowView,
   GitProjectView,
+  GitSubView,
+  GitTreeViewState,
   SidebarState,
   ViewMode,
   WebviewToExtensionMessage,
 } from '../webview/protocol';
 import type { AgentManager } from './agents';
+import { openCommitFileDiffCommand } from './commands/commits';
 import { HARNESS_NAMES } from './harnesses';
 import type { ProjectManager } from './projects';
 
@@ -23,6 +31,22 @@ export const VIEW_TITLES: Record<ViewMode, string> = {
   agent: 'Agent View',
   git: 'Git Branch View',
 };
+export const GIT_SUBVIEW_TITLES: Record<GitSubView, string> = {
+  branches: 'Git Branch View',
+  tree: 'Git Tree',
+};
+export const DEFAULT_COMMIT_LIMIT = 50;
+
+function formatCommitDate(timestampSec: number): string {
+  if (!timestampSec) return '';
+  return new Date(timestampSec * 1000).toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function currentIconTheme(): IconTheme {
   const kind = vscode.window.activeColorTheme.kind;
@@ -36,7 +60,22 @@ function currentIconTheme(): IconTheme {
 export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private viewMode: ViewMode = 'agent';
+  private gitSubView: GitSubView = 'branches';
+  private gitTreeScope: CommitGraphScope = 'all';
+  private gitTreeLimit = DEFAULT_COMMIT_LIMIT;
   private selectedGitMainRoot: string | undefined;
+  private commitGraphCache:
+    | {
+        mainRoot: string;
+        scope: CommitGraphScope;
+        rows: GitCommitRowView[];
+        maxColumns: number;
+        hasMore: boolean;
+        error?: string;
+      }
+    | undefined;
+  private commitGraphLoading = false;
+  private commitGraphSeq = 0;
   private readonly externalLimits = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -54,6 +93,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             return;
           }
           this.syncViewHeader(repo.name);
+          if (this.gitSubView === 'tree') {
+            void this.refreshCommitGraph();
+          }
         }
         this.pushState();
       }),
@@ -69,33 +111,182 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     return this.viewMode;
   }
 
+  get subView(): GitSubView {
+    return this.gitSubView;
+  }
+
+  get treeScope(): CommitGraphScope {
+    return this.gitTreeScope;
+  }
+
   get selectedGitRoot(): string | undefined {
     return this.selectedGitMainRoot;
   }
 
   private syncViewHeader(repoName?: string): void {
     if (!this.view) return;
-    this.view.title = VIEW_TITLES[this.viewMode];
+    this.view.title = this.viewMode === 'git' ? GIT_SUBVIEW_TITLES[this.gitSubView] : VIEW_TITLES.agent;
     this.view.description = this.viewMode === 'git' ? repoName : undefined;
   }
 
-  /** Switches the sidebar to Git Branch View for a single repository (identified by `mainRoot`). */
-  async showGitTree(mainRoot: string): Promise<boolean> {
+  /** Switches the sidebar to Git Branch View (or Git Tree) for a single repository (identified by `mainRoot`). */
+  async showGitTree(mainRoot: string, subView: GitSubView = 'branches'): Promise<boolean> {
     const repo = this.projects.getGitRepo(mainRoot);
     if (!repo || !repo.isGitRepo) return false;
+    const repoChanged = !this.selectedGitMainRoot || !samePath(this.selectedGitMainRoot, repo.mainRoot);
     this.viewMode = 'git';
+    this.gitSubView = subView;
     this.selectedGitMainRoot = repo.mainRoot;
+    if (repoChanged) {
+      this.gitTreeLimit = DEFAULT_COMMIT_LIMIT;
+      this.commitGraphCache = undefined;
+    }
     this.syncViewHeader(repo.name);
     await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'git');
     this.pushState();
     void this.projects.refreshGit();
+    if (subView === 'tree') {
+      await this.refreshCommitGraph();
+    }
     return true;
+  }
+
+  /** Switches between Git Branch View (`branches`) and the commit graph (`tree`) for the active repository. */
+  async setGitSubView(subView: GitSubView): Promise<void> {
+    if (this.viewMode !== 'git' || !this.selectedGitMainRoot) return;
+    const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
+    if (!repo || !repo.isGitRepo) return;
+    this.gitSubView = subView;
+    this.syncViewHeader(repo.name);
+    if (subView === 'tree') {
+      const cacheValid =
+        this.commitGraphCache &&
+        samePath(this.commitGraphCache.mainRoot, repo.mainRoot) &&
+        this.commitGraphCache.scope === this.gitTreeScope;
+      if (!cacheValid) {
+        this.commitGraphLoading = true;
+      }
+      this.pushState();
+      await this.refreshCommitGraph();
+    } else {
+      this.pushState();
+    }
+  }
+
+  /** Changes the commit graph scope (`all` branches vs `current` branch) and reloads commits. */
+  async setGitTreeScope(scope: CommitGraphScope): Promise<void> {
+    if (this.gitTreeScope === scope && this.commitGraphCache) return;
+    this.gitTreeScope = scope;
+    this.gitTreeLimit = DEFAULT_COMMIT_LIMIT;
+    if (this.viewMode === 'git' && this.gitSubView === 'tree') {
+      this.commitGraphLoading = true;
+      this.pushState();
+      await this.refreshCommitGraph();
+    }
+  }
+
+  /** Loads the next page of commits in the active Git Tree view. */
+  async loadMoreCommits(): Promise<void> {
+    if (this.viewMode !== 'git' || this.gitSubView !== 'tree') return;
+    this.gitTreeLimit += DEFAULT_COMMIT_LIMIT;
+    this.commitGraphLoading = true;
+    this.pushState();
+    await this.refreshCommitGraph();
+  }
+
+  /** Refreshes the commit graph for the currently selected repository when viewing Git Tree. */
+  async refreshCommitGraph(): Promise<void> {
+    if (this.viewMode !== 'git' || this.gitSubView !== 'tree' || !this.selectedGitMainRoot) return;
+    const mainRoot = this.selectedGitMainRoot;
+    const scope = this.gitTreeScope;
+    const limit = this.gitTreeLimit;
+    const seq = ++this.commitGraphSeq;
+    this.commitGraphLoading = true;
+    try {
+      const page = await listCommitLog(mainRoot, { scope, limit });
+      if (seq !== this.commitGraphSeq || this.viewMode !== 'git' || !this.selectedGitMainRoot || !samePath(this.selectedGitMainRoot, mainRoot)) {
+        return;
+      }
+      const layout = layoutCommitGraph(page.commits);
+      const rows: GitCommitRowView[] = layout.rows.map((r) => ({
+        hash: r.commit.hash,
+        shortHash: r.commit.shortHash,
+        parents: r.commit.parents,
+        subject: r.commit.subject,
+        author: r.commit.author,
+        relativeTime: r.commit.authorTimestamp ? timeAgo(r.commit.authorTimestamp * 1000) : '',
+        dateLabel: formatCommitDate(r.commit.authorTimestamp),
+        refs: r.commit.refs,
+        col: r.col,
+        color: r.color,
+        isMerge: r.isMerge,
+        isHead: r.isHead,
+        hasIncomingLine: r.hasIncomingLine,
+        passThrough: r.passThrough,
+        topMerges: r.topMerges,
+        bottomEdges: r.bottomEdges,
+        outLanes: r.outLanes,
+      }));
+      this.commitGraphCache = {
+        mainRoot,
+        scope,
+        rows,
+        maxColumns: layout.maxColumns,
+        hasMore: page.hasMore,
+      };
+    } catch (err) {
+      if (seq !== this.commitGraphSeq) return;
+      this.commitGraphCache = {
+        mainRoot,
+        scope,
+        rows: [],
+        maxColumns: 0,
+        hasMore: false,
+        error: (err as Error).message,
+      };
+    } finally {
+      if (seq === this.commitGraphSeq) {
+        this.commitGraphLoading = false;
+        this.pushState();
+      }
+    }
+  }
+
+  /** Fetches full commit metadata & changed files and sends them directly to the webview. */
+  private async sendCommitDetails(mainRoot: string, hash: string): Promise<void> {
+    if (!this.view) return;
+    try {
+      const raw = await getCommitDetails(mainRoot, hash);
+      const details: GitCommitDetailsView = {
+        hash: raw.hash,
+        shortHash: raw.shortHash,
+        parents: raw.parents,
+        subject: raw.subject,
+        body: raw.body,
+        author: raw.author,
+        authorEmail: raw.authorEmail,
+        dateLabel: formatCommitDate(raw.authorTimestamp),
+        files: raw.files,
+      };
+      void this.view.webview.postMessage({ type: 'commitDetails', mainRoot, hash, details });
+    } catch (err) {
+      void this.view.webview.postMessage({
+        type: 'commitDetails',
+        mainRoot,
+        hash,
+        error: (err as Error).message,
+      });
+    }
   }
 
   /** Returns the sidebar to Agent View and clears the selected Git Branch View repository. */
   async showAgentView(): Promise<void> {
     this.viewMode = 'agent';
+    this.gitSubView = 'branches';
     this.selectedGitMainRoot = undefined;
+    this.commitGraphCache = undefined;
+    this.commitGraphLoading = false;
+    this.commitGraphSeq++;
     this.syncViewHeader();
     await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
     this.pushState();
@@ -230,6 +421,23 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     if (this.viewMode === 'git' && this.selectedGitMainRoot) {
       const repo = this.projects.getGitRepo(this.selectedGitMainRoot);
       if (repo && repo.isGitRepo) {
+        let commitGraph: GitTreeViewState | undefined;
+        if (this.gitSubView === 'tree') {
+          const cache =
+            this.commitGraphCache &&
+            samePath(this.commitGraphCache.mainRoot, repo.mainRoot) &&
+            this.commitGraphCache.scope === this.gitTreeScope
+              ? this.commitGraphCache
+              : undefined;
+          commitGraph = {
+            scope: this.gitTreeScope,
+            rows: cache?.rows ?? [],
+            maxColumns: cache?.maxColumns ?? 0,
+            hasMore: cache?.hasMore ?? false,
+            loading: this.commitGraphLoading,
+            ...(cache?.error ? { error: cache.error } : {}),
+          };
+        }
         const gitProject: GitProjectView = {
           id: repo.id,
           mainRoot: repo.mainRoot,
@@ -238,10 +446,12 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
           currentBranch: repo.currentBranch,
           detachedHead: repo.detachedHead,
           diff: repo.diff,
+          subView: this.gitSubView,
           localBranches: buildBranchTree(repo.local, repo.mainRoot, repo.currentBranch, `local:${repo.mainRoot}`),
           remoteBranches: buildBranchTree(repo.remote, repo.mainRoot, repo.currentBranch, `remote:${repo.mainRoot}`),
           localCount: repo.local.length,
           remoteCount: repo.remote.length,
+          ...(commitGraph ? { commitGraph } : {}),
         };
         return { mode: 'git', agentProjects, gitProject };
       }
@@ -288,6 +498,38 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         break;
       case 'showAgentView':
         await vscode.commands.executeCommand('agentComposer.showAgentView');
+        break;
+      case 'setGitSubView':
+        await this.setGitSubView(msg.subView);
+        break;
+      case 'setGitTreeScope':
+        await this.setGitTreeScope(msg.scope);
+        break;
+      case 'loadMoreCommits':
+        await this.loadMoreCommits();
+        break;
+      case 'requestCommitDetails':
+        await this.sendCommitDetails(msg.mainRoot, msg.hash);
+        break;
+      case 'openCommitFileDiff':
+        await openCommitFileDiffCommand(msg);
+        break;
+      case 'openCommitChanges':
+        await vscode.commands.executeCommand('agentComposer.openCommitChanges', {
+          mainRoot: msg.mainRoot,
+          hash: msg.hash,
+        });
+        break;
+      case 'copyCommitHash':
+        await vscode.commands.executeCommand('agentComposer.copyCommitHash', {
+          hash: msg.hash,
+        });
+        break;
+      case 'createBranchFromCommit':
+        await vscode.commands.executeCommand('agentComposer.createBranchFromCommit', {
+          mainRoot: msg.mainRoot,
+          hash: msg.hash,
+        });
         break;
       case 'openAgentOnBranch':
         await vscode.commands.executeCommand('agentComposer.openAgentOnBranch', {

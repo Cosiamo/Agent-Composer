@@ -1,5 +1,11 @@
 :root {
   color-scheme: light dark;
+  --graph-lane-0: var(--vscode-charts-blue, #3794ff);
+  --graph-lane-1: var(--vscode-charts-green, #89d185);
+  --graph-lane-2: var(--vscode-charts-orange, #d18616);
+  --graph-lane-3: var(--vscode-charts-purple, #b180d7);
+  --graph-lane-4: var(--vscode-charts-red, #f14c4c);
+  --graph-lane-5: var(--vscode-charts-yellow, #cca700);
 }
 
 * {
@@ -394,6 +400,71 @@ button:focus-visible {
 .git-view-nav {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.git-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.git-view-tab {
+  position: relative;
+  flex: none;
+  min-block-size: 26px;
+  padding: 2px 8px;
+  border-radius: 3px 3px 0 0;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.git-view-tab:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.git-view-tab[aria-selected='true'] {
+  color: var(--vscode-foreground);
+}
+
+.git-view-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 4px 0;
+  border-block-end: 2px solid var(--vscode-focusBorder, var(--vscode-textLink-foreground));
+}
+
+.git-tree-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 2px 0 6px;
+}
+
+.scope-btn {
+  min-block-size: 24px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  font-size: 0.82em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.scope-btn:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.scope-btn[aria-pressed='true'] {
+  color: var(--vscode-foreground);
+  background: var(--vscode-list-activeSelectionBackground, var(--vscode-toolbar-hoverBackground));
+  border-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
 }
 
 .back-btn {
@@ -540,6 +611,340 @@ button:focus-visible {
 
 .branch-row.is-worktree .branch-badge {
   color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
+}
+
+/* Git Tree: Commit Graph */
+.commit-list,
+.commit-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.commit-row {
+  width: 100%;
+  min-block-size: 28px;
+  padding: 0 8px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 2px;
+}
+
+.commit-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.commit-row.is-expanded {
+  background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground));
+}
+
+.commit-graph-svg {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.graph-node-merge {
+  fill: var(--vscode-sideBar-background);
+  stroke-width: 2;
+}
+
+.graph-head-ring {
+  fill: none;
+  stroke-width: 1.25;
+  opacity: 0.5;
+}
+
+.commit-row-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.commit-refs {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+}
+
+.commit-ref {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 110px;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, currentColor));
+  font-size: 0.76em;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit-ref.is-head {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+  border-color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+  font-weight: 600;
+}
+
+.commit-ref.is-worktree {
+  color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
+  border-color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
+  font-weight: 600;
+}
+
+.commit-ref.is-local {
+  color: var(--vscode-foreground);
+  border-color: var(--vscode-descriptionForeground);
+}
+
+.commit-ref.is-remote {
+  color: var(--vscode-descriptionForeground);
+  border-style: dashed;
+}
+
+.commit-ref.is-tag {
+  color: var(--vscode-charts-yellow, #cca700);
+  border-color: var(--vscode-charts-yellow, #cca700);
+}
+
+.commit-ref.is-more {
+  flex: 0 0 auto;
+  color: var(--vscode-descriptionForeground);
+}
+
+.commit-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit-row.is-head .commit-subject {
+  font-weight: 600;
+}
+
+.commit-time {
+  flex: 0 0 auto;
+  font-size: 0.78em;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.commit-details {
+  display: flex;
+  align-items: stretch;
+  padding: 0 8px 0 4px;
+  gap: 6px;
+}
+
+.commit-rails-gutter {
+  flex: 0 0 auto;
+  position: relative;
+  align-self: stretch;
+}
+
+.commit-rails-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.commit-details-card {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBarSectionHeader-background));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  user-select: text;
+}
+
+.commit-details-subject {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.commit-details-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.commit-details-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.84em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.commit-hash {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.94em;
+  color: var(--vscode-foreground);
+}
+
+.commit-merge-tag {
+  font-size: 0.92em;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, currentColor));
+}
+
+.commit-details-body {
+  margin: 0;
+  font-family: inherit;
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--vscode-descriptionForeground);
+}
+
+.commit-details-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.commit-action-btn {
+  min-block-size: 24px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  font-size: 0.82em;
+}
+
+.commit-action-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.commit-details-status {
+  font-size: 0.84em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.commit-details-status.is-error {
+  color: var(--vscode-errorForeground, #f87171);
+}
+
+.commit-files-heading {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-top: 2px;
+}
+
+.commit-file-row {
+  width: 100%;
+  min-block-size: 24px;
+  padding: 2px 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 2px;
+  font-size: 0.88em;
+}
+
+.commit-file-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.commit-file-status {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 0.84em;
+}
+
+.commit-file-status.status-a {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
+}
+
+.commit-file-status.status-m {
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-blue, #3794ff));
+}
+
+.commit-file-status.status-d {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+}
+
+.commit-file-status.status-r {
+  color: var(--vscode-gitDecoration-renamedResourceForeground, var(--vscode-charts-purple, #b180d7));
+}
+
+.commit-file-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit-file-dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.86em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit-file-stat {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.load-more-commits-row {
+  padding: 4px 8px 8px;
+}
+
+.load-more-commits-btn {
+  width: 100%;
+  min-block-size: 26px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 0.86em;
+  color: var(--vscode-textLink-foreground);
+  text-align: center;
+}
+
+.load-more-commits-btn:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+.load-more-commits-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: reduce) {

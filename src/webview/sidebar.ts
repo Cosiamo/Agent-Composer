@@ -3,7 +3,13 @@ import type {
   AgentProjectView,
   ExtensionToWebviewMessage,
   GitBranchTreeNode,
+  GitCommitDetailsView,
+  GitCommitLaneSlotView,
+  GitCommitRefView,
+  GitCommitRowView,
   GitProjectView,
+  GitSubView,
+  GitTreeViewState,
   SidebarState,
   WebviewToExtensionMessage,
 } from './protocol';
@@ -24,10 +30,14 @@ const vscodeApi = acquireVsCodeApi();
 const rootEl = document.getElementById('app') as HTMLElement;
 
 const collapsedIds = new Set<string>(vscodeApi.getState()?.collapsed ?? []);
+const expandedCommits = new Set<string>();
+const commitDetailsCache = new Map<string, { details?: GitCommitDetailsView; error?: string; loading?: boolean }>();
 let currentState: SidebarState | undefined;
 let lastRenderedMode: SidebarState['mode'] | undefined;
 let lastRenderedGitRoot: string | undefined;
+let lastRenderedGitSubView: GitSubView | undefined;
 let lastGitTriggerProjectId: string | undefined;
+let pendingTabFocus: GitSubView | undefined;
 
 function saveCollapsed(): void {
   vscodeApi.setState({ collapsed: [...collapsedIds] });
@@ -514,7 +524,511 @@ function renderBranchGroup(
   return wrap;
 }
 
-function renderGitView(project: GitProjectView): { header: HTMLElement; body: HTMLElement; backBtn: HTMLButtonElement } {
+const GRAPH_COL_W = 12;
+const GRAPH_PAD_X = 8;
+const GRAPH_ROW_H = 28;
+const GRAPH_MID_Y = 14;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const LANE_COLORS = [
+  'var(--graph-lane-0)',
+  'var(--graph-lane-1)',
+  'var(--graph-lane-2)',
+  'var(--graph-lane-3)',
+  'var(--graph-lane-4)',
+  'var(--graph-lane-5)',
+];
+
+function laneColor(idx: number): string {
+  return LANE_COLORS[((idx % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length];
+}
+
+function laneX(col: number): number {
+  return GRAPH_PAD_X + col * GRAPH_COL_W;
+}
+
+function graphColumnWidth(columns: number): number {
+  return GRAPH_PAD_X * 2 + Math.max(0, columns - 1) * GRAPH_COL_W;
+}
+
+function createRefPill(ref: GitCommitRefView): HTMLSpanElement {
+  const pill = document.createElement('span');
+  const classes = ['commit-ref'];
+  if (ref.isHead) classes.push('is-head');
+  else if (ref.isWorktree) classes.push('is-worktree');
+  else if (ref.kind === 'local') classes.push('is-local');
+  else if (ref.kind === 'remote') classes.push('is-remote');
+  else if (ref.kind === 'tag') classes.push('is-tag');
+  pill.className = classes.join(' ');
+  pill.textContent = ref.kind === 'tag' ? `#${ref.name}` : ref.name;
+  pill.title = ref.isHead
+    ? `HEAD -> ${ref.name}`
+    : ref.isWorktree
+      ? `${ref.name} (worktree)`
+      : ref.kind === 'tag'
+        ? `tag: ${ref.name}`
+        : ref.name;
+  return pill;
+}
+
+function buildCommitGraphSvg(row: GitCommitRowView, baseCols: number): SVGSVGElement {
+  let rowCols = Math.max(baseCols, row.col + 1);
+  for (const s of row.passThrough) rowCols = Math.max(rowCols, s.col + 1);
+  for (const e of row.topMerges) rowCols = Math.max(rowCols, e.fromCol + 1, e.toCol + 1);
+  for (const e of row.bottomEdges) rowCols = Math.max(rowCols, e.fromCol + 1, e.toCol + 1);
+  const width = graphColumnWidth(rowCols);
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'commit-graph-svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${GRAPH_ROW_H}`);
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(GRAPH_ROW_H));
+  svg.setAttribute('aria-hidden', 'true');
+
+  const addPath = (d: string, color: string) => {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', color);
+    p.setAttribute('stroke-width', '1.75');
+    p.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(p);
+  };
+
+  for (const slot of row.passThrough) {
+    const x = laneX(slot.col);
+    addPath(`M ${x} 0 L ${x} ${GRAPH_ROW_H}`, laneColor(slot.color));
+  }
+
+  const nodeX = laneX(row.col);
+  const nodeColor = laneColor(row.color);
+
+  if (row.hasIncomingLine) {
+    addPath(`M ${nodeX} 0 L ${nodeX} ${GRAPH_MID_Y}`, nodeColor);
+  }
+
+  for (const edge of row.topMerges) {
+    const x1 = laneX(edge.fromCol);
+    const x2 = laneX(edge.toCol);
+    if (x1 === x2) {
+      addPath(`M ${x1} 0 L ${x2} ${GRAPH_MID_Y}`, laneColor(edge.color));
+    } else {
+      addPath(`M ${x1} 0 C ${x1} 10, ${x2} 4, ${x2} ${GRAPH_MID_Y}`, laneColor(edge.color));
+    }
+  }
+
+  for (const edge of row.bottomEdges) {
+    const x1 = laneX(edge.fromCol);
+    const x2 = laneX(edge.toCol);
+    if (x1 === x2) {
+      addPath(`M ${x1} ${GRAPH_MID_Y} L ${x2} ${GRAPH_ROW_H}`, laneColor(edge.color));
+    } else {
+      addPath(
+        `M ${x1} ${GRAPH_MID_Y} C ${x1} ${GRAPH_MID_Y + 10}, ${x2} ${GRAPH_MID_Y + 4}, ${x2} ${GRAPH_ROW_H}`,
+        laneColor(edge.color),
+      );
+    }
+  }
+
+  if (row.isHead) {
+    const halo = document.createElementNS(SVG_NS, 'circle');
+    halo.setAttribute('cx', String(nodeX));
+    halo.setAttribute('cy', String(GRAPH_MID_Y));
+    halo.setAttribute('r', '5.5');
+    halo.setAttribute('class', 'graph-head-ring');
+    halo.setAttribute('stroke', nodeColor);
+    svg.appendChild(halo);
+  }
+
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  dot.setAttribute('cx', String(nodeX));
+  dot.setAttribute('cy', String(GRAPH_MID_Y));
+  if (row.isMerge) {
+    dot.setAttribute('r', '3.75');
+    dot.setAttribute('class', 'graph-node-merge');
+    dot.setAttribute('stroke', nodeColor);
+  } else {
+    dot.setAttribute('r', '3.25');
+    dot.setAttribute('fill', nodeColor);
+  }
+  svg.appendChild(dot);
+
+  return svg;
+}
+
+function buildContinuationRails(outLanes: GitCommitLaneSlotView[], baseCols: number): HTMLSpanElement {
+  let cols = baseCols;
+  for (const slot of outLanes) cols = Math.max(cols, slot.col + 1);
+  const width = graphColumnWidth(cols);
+
+  const gutter = document.createElement('span');
+  gutter.className = 'commit-rails-gutter';
+  gutter.style.width = `${width}px`;
+  gutter.setAttribute('aria-hidden', 'true');
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'commit-rails-svg');
+  svg.setAttribute('viewBox', `0 0 ${width} 100`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+
+  for (const slot of outLanes) {
+    const x = laneX(slot.col);
+    const line = document.createElementNS(SVG_NS, 'line');
+    line.setAttribute('x1', String(x));
+    line.setAttribute('y1', '0');
+    line.setAttribute('x2', String(x));
+    line.setAttribute('y2', '100');
+    line.setAttribute('stroke', laneColor(slot.color));
+    line.setAttribute('stroke-width', '1.75');
+    line.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.appendChild(line);
+  }
+
+  gutter.appendChild(svg);
+  return gutter;
+}
+
+function populateCommitDetailsSlot(
+  slot: HTMLElement,
+  mainRoot: string,
+  row: GitCommitRowView,
+  baseCols: number,
+): void {
+  slot.replaceChildren();
+  const key = `${mainRoot}:${row.hash}`;
+  const entry = commitDetailsCache.get(key);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'commit-details';
+  wrap.appendChild(buildContinuationRails(row.outLanes, baseCols));
+
+  const card = document.createElement('div');
+  card.className = 'commit-details-card';
+
+  const subject = document.createElement('div');
+  subject.className = 'commit-details-subject';
+  subject.textContent = entry?.details?.subject ?? row.subject;
+  card.appendChild(subject);
+
+  if (row.refs.length > 0) {
+    const refsRow = document.createElement('div');
+    refsRow.className = 'commit-details-refs';
+    for (const ref of row.refs) refsRow.appendChild(createRefPill(ref));
+    card.appendChild(refsRow);
+  }
+
+  const meta = document.createElement('div');
+  meta.className = 'commit-details-meta';
+  const authorText = entry?.details?.author ?? row.author;
+  const dateText = entry?.details?.dateLabel ?? row.dateLabel;
+  const hashCode = document.createElement('code');
+  hashCode.className = 'commit-hash';
+  hashCode.textContent = row.shortHash;
+  hashCode.title = row.hash;
+  meta.append(document.createTextNode(`${authorText}${dateText ? ` · ${dateText}` : ''} · `), hashCode);
+  if (row.isMerge) {
+    const mergeTag = document.createElement('span');
+    mergeTag.className = 'commit-merge-tag';
+    mergeTag.textContent = `merge (${row.parents.length} parents)`;
+    meta.appendChild(mergeTag);
+  }
+  card.appendChild(meta);
+
+  if (entry?.details?.body) {
+    const body = document.createElement('pre');
+    body.className = 'commit-details-body';
+    body.textContent = entry.details.body;
+    card.appendChild(body);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'commit-details-actions';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'commit-action-btn';
+  copyBtn.textContent = 'Copy Hash';
+  copyBtn.setAttribute('aria-label', `Copy commit hash ${row.shortHash}`);
+  copyBtn.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'copyCommitHash', hash: row.hash });
+  });
+  actions.appendChild(copyBtn);
+
+  const branchBtn = document.createElement('button');
+  branchBtn.type = 'button';
+  branchBtn.className = 'commit-action-btn';
+  branchBtn.textContent = 'New Branch…';
+  branchBtn.setAttribute('aria-label', `Create branch from commit ${row.shortHash}`);
+  branchBtn.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'createBranchFromCommit', mainRoot, hash: row.hash });
+  });
+  actions.appendChild(branchBtn);
+
+  if (entry?.details && entry.details.files.length > 0) {
+    const allDiffBtn = document.createElement('button');
+    allDiffBtn.type = 'button';
+    allDiffBtn.className = 'commit-action-btn';
+    allDiffBtn.textContent = 'All Diffs';
+    allDiffBtn.setAttribute('aria-label', `Open all changed files for commit ${row.shortHash}`);
+    allDiffBtn.addEventListener('click', () => {
+      vscodeApi.postMessage({ type: 'openCommitChanges', mainRoot, hash: row.hash });
+    });
+    actions.appendChild(allDiffBtn);
+  }
+  card.appendChild(actions);
+
+  if (!entry || entry.loading) {
+    const loading = document.createElement('div');
+    loading.className = 'commit-details-status';
+    loading.textContent = 'Loading changed files…';
+    card.appendChild(loading);
+  } else if (entry.error) {
+    const errEl = document.createElement('div');
+    errEl.className = 'commit-details-status is-error';
+    errEl.textContent = entry.error;
+    card.appendChild(errEl);
+  } else if (entry.details) {
+    const files = entry.details.files;
+    const filesHeader = document.createElement('div');
+    filesHeader.className = 'commit-files-heading';
+    filesHeader.textContent =
+      files.length === 0
+        ? 'No file changes'
+        : `${files.length} ${files.length === 1 ? 'file' : 'files'} changed`;
+    card.appendChild(filesHeader);
+
+    if (files.length > 0) {
+      const parentHash = entry.details.parents[0];
+      const ul = document.createElement('ul');
+      ul.className = 'commit-file-list';
+      for (const file of files) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'commit-file-row';
+        const slash = file.path.lastIndexOf('/');
+        const baseName = slash >= 0 ? file.path.slice(slash + 1) : file.path;
+        const dirName = slash >= 0 ? file.path.slice(0, slash) : '';
+        const fullLabel = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+        btn.title = `${fullLabel} — Click to view diff`;
+        btn.setAttribute('aria-label', `${fullLabel}, ${file.status}, view diff`);
+        btn.addEventListener('click', () => {
+          vscodeApi.postMessage({
+            type: 'openCommitFileDiff',
+            mainRoot,
+            hash: row.hash,
+            parentHash,
+            status: file.status,
+            path: file.path,
+            oldPath: file.oldPath,
+          });
+        });
+
+        const status = document.createElement('span');
+        status.className = `commit-file-status status-${file.status.toLowerCase()}`;
+        status.textContent = file.status;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'commit-file-name';
+        nameSpan.textContent = baseName;
+
+        btn.append(status, nameSpan);
+
+        if (dirName) {
+          const dirSpan = document.createElement('span');
+          dirSpan.className = 'commit-file-dir';
+          dirSpan.textContent = dirName;
+          btn.appendChild(dirSpan);
+        }
+
+        if (file.added !== undefined || file.removed !== undefined) {
+          const stat = document.createElement('span');
+          stat.className = 'commit-file-stat';
+          if (file.added && file.added > 0) {
+            const a = document.createElement('span');
+            a.className = 'diff-added';
+            a.textContent = `+${file.added}`;
+            stat.appendChild(a);
+          }
+          if (file.removed && file.removed > 0) {
+            const r = document.createElement('span');
+            r.className = 'diff-removed';
+            r.textContent = `-${file.removed}`;
+            stat.appendChild(r);
+          }
+          if (stat.childNodes.length > 0) btn.appendChild(stat);
+        }
+
+        li.appendChild(btn);
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+    }
+  }
+
+  wrap.appendChild(card);
+  slot.appendChild(wrap);
+}
+
+function renderCommitGraph(tree: GitTreeViewState, mainRoot: string): HTMLElement {
+  const container = document.createElement('div');
+  container.className = 'git-tree-container';
+
+  if (tree.error) {
+    const err = document.createElement('div');
+    err.className = 'empty-agents-row';
+    err.textContent = tree.error;
+    container.appendChild(err);
+    return container;
+  }
+
+  if (tree.rows.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-agents-row';
+    empty.textContent = tree.loading ? 'Loading commit history…' : 'No commits yet.';
+    container.appendChild(empty);
+    return container;
+  }
+
+  const baseCols = Math.min(Math.max(tree.maxColumns, 1), 8);
+  const ul = document.createElement('ul');
+  ul.className = 'commit-list';
+
+  for (const row of tree.rows) {
+    const li = document.createElement('li');
+    li.className = 'commit-item';
+
+    const expanded = expandedCommits.has(row.hash);
+    const detailsId = `commit-details-${row.shortHash}`;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `commit-row${row.isHead ? ' is-head' : ''}${expanded ? ' is-expanded' : ''}`;
+    btn.setAttribute('aria-expanded', String(expanded));
+    btn.setAttribute('aria-controls', detailsId);
+    const refNames = row.refs.map((r) => r.name).join(', ');
+    btn.setAttribute(
+      'aria-label',
+      `${row.subject}, ${row.shortHash}, ${row.author}${row.relativeTime ? `, ${row.relativeTime}` : ''}${refNames ? `, refs: ${refNames}` : ''}`,
+    );
+    const tooltipParts = [
+      row.subject,
+      `${row.shortHash} · ${row.author}${row.dateLabel ? ` · ${row.dateLabel}` : ''}`,
+      ...(refNames ? [`Refs: ${refNames}`] : []),
+    ];
+    btn.title = tooltipParts.join('\n');
+    setContext(btn, {
+      webviewSection: 'git-commit',
+      mainRoot,
+      hash: row.hash,
+      shortHash: row.shortHash,
+      subject: row.subject,
+    });
+
+    btn.appendChild(buildCommitGraphSvg(row, baseCols));
+
+    const content = document.createElement('span');
+    content.className = 'commit-row-content';
+
+    if (row.refs.length > 0) {
+      const refsWrap = document.createElement('span');
+      refsWrap.className = 'commit-refs';
+      const visibleRefs = row.refs.slice(0, 2);
+      for (const ref of visibleRefs) {
+        refsWrap.appendChild(createRefPill(ref));
+      }
+      if (row.refs.length > 2) {
+        const extra = document.createElement('span');
+        extra.className = 'commit-ref is-more';
+        extra.textContent = `+${row.refs.length - 2}`;
+        extra.title = row.refs
+          .slice(2)
+          .map((r) => r.name)
+          .join(', ');
+        refsWrap.appendChild(extra);
+      }
+      content.appendChild(refsWrap);
+    }
+
+    const subj = document.createElement('span');
+    subj.className = 'commit-subject';
+    subj.textContent = row.subject;
+    content.appendChild(subj);
+
+    if (row.relativeTime) {
+      const time = document.createElement('span');
+      time.className = 'commit-time';
+      time.textContent = row.relativeTime;
+      content.appendChild(time);
+    }
+
+    btn.appendChild(content);
+
+    const detailsSlot = document.createElement('div');
+    detailsSlot.id = detailsId;
+    detailsSlot.className = 'commit-details-slot';
+    detailsSlot.dataset.commitHash = row.hash;
+    detailsSlot.dataset.commitRoot = mainRoot;
+
+    if (expanded) {
+      const key = `${mainRoot}:${row.hash}`;
+      if (!commitDetailsCache.has(key)) {
+        commitDetailsCache.set(key, { loading: true });
+        vscodeApi.postMessage({ type: 'requestCommitDetails', mainRoot, hash: row.hash });
+      }
+      populateCommitDetailsSlot(detailsSlot, mainRoot, row, baseCols);
+    }
+
+    btn.addEventListener('click', () => {
+      const isNowExpanded = !expandedCommits.has(row.hash);
+      if (isNowExpanded) {
+        expandedCommits.add(row.hash);
+        btn.classList.add('is-expanded');
+        btn.setAttribute('aria-expanded', 'true');
+        const key = `${mainRoot}:${row.hash}`;
+        if (!commitDetailsCache.has(key)) {
+          commitDetailsCache.set(key, { loading: true });
+          vscodeApi.postMessage({ type: 'requestCommitDetails', mainRoot, hash: row.hash });
+        }
+        populateCommitDetailsSlot(detailsSlot, mainRoot, row, baseCols);
+      } else {
+        expandedCommits.delete(row.hash);
+        btn.classList.remove('is-expanded');
+        btn.setAttribute('aria-expanded', 'false');
+        detailsSlot.replaceChildren();
+      }
+    });
+
+    li.append(btn, detailsSlot);
+    ul.appendChild(li);
+  }
+
+  container.appendChild(ul);
+
+  if (tree.hasMore) {
+    const moreWrap = document.createElement('div');
+    moreWrap.className = 'load-more-commits-row';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'load-more-commits-btn';
+    moreBtn.disabled = !!tree.loading;
+    moreBtn.textContent = tree.loading ? 'Loading more commits…' : 'Load more commits…';
+    moreBtn.addEventListener('click', () => {
+      vscodeApi.postMessage({ type: 'loadMoreCommits' });
+    });
+    moreWrap.appendChild(moreBtn);
+    container.appendChild(moreWrap);
+  }
+
+  return container;
+}
+
+function renderGitView(project: GitProjectView): {
+  header: HTMLElement;
+  body: HTMLElement;
+  backBtn: HTMLButtonElement;
+  branchesTab: HTMLButtonElement;
+  treeTab: HTMLButtonElement;
+} {
   const header = document.createElement('header');
   header.className = 'git-view-header';
 
@@ -535,6 +1049,47 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
     vscodeApi.postMessage({ type: 'showAgentView' });
   });
   nav.appendChild(backBtn);
+
+  const tablist = document.createElement('div');
+  tablist.className = 'git-view-tabs';
+  tablist.setAttribute('role', 'tablist');
+  tablist.setAttribute('aria-label', 'Git view mode');
+
+  const makeTab = (id: string, labelText: string, target: GitSubView): HTMLButtonElement => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.id = id;
+    tab.className = 'git-view-tab';
+    tab.setAttribute('role', 'tab');
+    const selected = project.subView === target;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    tab.textContent = labelText;
+    tab.addEventListener('click', () => {
+      if (project.subView === target) return;
+      pendingTabFocus = target;
+      vscodeApi.postMessage({ type: 'setGitSubView', subView: target });
+    });
+    return tab;
+  };
+
+  const branchesTab = makeTab('git-tab-branches', 'Branches', 'branches');
+  const treeTab = makeTab('git-tab-tree', 'Git Tree', 'tree');
+  const tabButtons = [branchesTab, treeTab];
+  tablist.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const curIdx = tabButtons.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIdx = curIdx < 0 ? 0 : curIdx;
+    if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabButtons.length - 1;
+    else if (e.key === 'ArrowRight') nextIdx = (nextIdx + 1) % tabButtons.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (nextIdx - 1 + tabButtons.length) % tabButtons.length;
+    tabButtons[nextIdx].focus();
+  });
+
+  tablist.append(branchesTab, treeTab);
+  nav.appendChild(tablist);
   header.appendChild(nav);
 
   const projectHeader = document.createElement('div');
@@ -587,13 +1142,42 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
 
   header.appendChild(projectHeader);
 
+  if (project.subView === 'tree' && project.commitGraph) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'git-tree-toolbar';
+    toolbar.setAttribute('role', 'group');
+    toolbar.setAttribute('aria-label', 'Commit history scope');
+
+    const activeScope = project.commitGraph.scope;
+    const makeScopeBtn = (labelText: string, scope: 'all' | 'current'): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scope-btn';
+      btn.setAttribute('aria-pressed', String(activeScope === scope));
+      btn.textContent = labelText;
+      btn.addEventListener('click', () => {
+        if (activeScope !== scope) {
+          vscodeApi.postMessage({ type: 'setGitTreeScope', scope });
+        }
+      });
+      return btn;
+    };
+    toolbar.append(makeScopeBtn('All branches', 'all'), makeScopeBtn('Current branch', 'current'));
+    header.appendChild(toolbar);
+  }
+
   const body = document.createElement('main');
   body.className = 'git-view-body';
+  body.setAttribute('role', 'tabpanel');
+  body.setAttribute('aria-labelledby', project.subView === 'tree' ? 'git-tab-tree' : 'git-tab-branches');
+
   if (!project.isGitRepo) {
     const note = document.createElement('div');
     note.className = 'empty-agents-row';
     note.textContent = 'Not a Git repository.';
     body.appendChild(note);
+  } else if (project.subView === 'tree' && project.commitGraph) {
+    body.appendChild(renderCommitGraph(project.commitGraph, project.mainRoot));
   } else {
     body.appendChild(
       renderBranchGroup(
@@ -617,28 +1201,42 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
     );
   }
 
-  return { header, body, backBtn };
+  return { header, body, backBtn, branchesTab, treeTab };
 }
 
 function render(state: SidebarState): void {
   const modeChanged = lastRenderedMode !== undefined && lastRenderedMode !== state.mode;
   const gitRootChanged = state.mode === 'git' && lastRenderedGitRoot !== state.gitProject?.mainRoot;
+  const subViewChanged = state.mode === 'git' && lastRenderedGitSubView !== state.gitProject?.subView;
   const transitionedToGit = state.mode === 'git' && (modeChanged || gitRootChanged);
   const transitionedToAgent = state.mode === 'agent' && modeChanged;
   const focusWasInWebview = document.activeElement instanceof HTMLElement && document.activeElement !== document.body;
 
+  if (gitRootChanged || state.mode !== 'git') {
+    expandedCommits.clear();
+    commitDetailsCache.clear();
+  }
+
   currentState = state;
   lastRenderedMode = state.mode;
   lastRenderedGitRoot = state.gitProject?.mainRoot;
+  lastRenderedGitSubView = state.gitProject?.subView;
   rootEl.replaceChildren();
 
   if (state.mode === 'git' && state.gitProject) {
-    document.title = `${state.gitProject.name} Git Branch View — Agent Composer`;
-    const { header, body, backBtn } = renderGitView(state.gitProject);
+    const viewLabel = state.gitProject.subView === 'tree' ? 'Git Tree' : 'Git Branch View';
+    document.title = `${state.gitProject.name} ${viewLabel} — Agent Composer`;
+    const { header, body, backBtn, branchesTab, treeTab } = renderGitView(state.gitProject);
     rootEl.append(header, body);
     if (transitionedToGit) {
+      pendingTabFocus = undefined;
       window.scrollTo(0, 0);
       backBtn.focus({ preventScroll: true });
+    } else if (subViewChanged && pendingTabFocus) {
+      const targetTab = pendingTabFocus === 'tree' ? treeTab : branchesTab;
+      pendingTabFocus = undefined;
+      window.scrollTo(0, 0);
+      targetTab.focus({ preventScroll: true });
     }
     return;
   }
@@ -676,6 +1274,21 @@ window.addEventListener('message', (event: MessageEvent<ExtensionToWebviewMessag
   const msg = event.data;
   if (msg?.type === 'state' && msg.state) {
     render(msg.state);
+  } else if (msg?.type === 'commitDetails' && msg.hash && msg.mainRoot) {
+    const key = `${msg.mainRoot}:${msg.hash}`;
+    commitDetailsCache.set(key, { details: msg.details, error: msg.error, loading: false });
+    const gitProject = currentState?.gitProject;
+    if (!gitProject || gitProject.subView !== 'tree' || !gitProject.commitGraph) return;
+    const row = gitProject.commitGraph.rows.find((r) => r.hash === msg.hash);
+    if (!row || !expandedCommits.has(msg.hash)) return;
+    const baseCols = Math.min(Math.max(gitProject.commitGraph.maxColumns, 1), 8);
+    const slots = rootEl.querySelectorAll<HTMLElement>('.commit-details-slot');
+    for (const slot of slots) {
+      if (slot.dataset.commitHash === msg.hash && slot.dataset.commitRoot === msg.mainRoot) {
+        populateCommitDetailsSlot(slot, msg.mainRoot, row, baseCols);
+        break;
+      }
+    }
   }
 });
 

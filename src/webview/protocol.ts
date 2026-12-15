@@ -1,6 +1,7 @@
-import type { AgentStatus, DiffStats, HarnessId } from '../types';
+import type { AgentStatus, CommitGraphScope, CommitRefKind, DiffStats, HarnessId } from '../types';
 
 export type ViewMode = 'agent' | 'git';
+export type GitSubView = 'branches' | 'tree';
 
 export interface AgentItemView {
   id: string;
@@ -71,6 +72,73 @@ export interface GitBranchLeafView {
 
 export type GitBranchTreeNode = GitBranchFolderView | GitBranchLeafView;
 
+export interface GitCommitRefView {
+  kind: CommitRefKind;
+  name: string;
+  isHead: boolean;
+  isWorktree?: boolean;
+}
+
+export interface GitCommitGraphEdgeView {
+  fromCol: number;
+  toCol: number;
+  color: number;
+}
+
+export interface GitCommitLaneSlotView {
+  col: number;
+  color: number;
+}
+
+export interface GitCommitRowView {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  relativeTime: string;
+  dateLabel: string;
+  refs: GitCommitRefView[];
+  col: number;
+  color: number;
+  isMerge: boolean;
+  isHead: boolean;
+  hasIncomingLine: boolean;
+  passThrough: GitCommitLaneSlotView[];
+  topMerges: GitCommitGraphEdgeView[];
+  bottomEdges: GitCommitGraphEdgeView[];
+  outLanes: GitCommitLaneSlotView[];
+}
+
+export interface GitCommitFileView {
+  status: 'A' | 'M' | 'D' | 'R';
+  path: string;
+  oldPath?: string;
+  added?: number;
+  removed?: number;
+}
+
+export interface GitCommitDetailsView {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  dateLabel: string;
+  files: GitCommitFileView[];
+}
+
+export interface GitTreeViewState {
+  scope: CommitGraphScope;
+  rows: GitCommitRowView[];
+  maxColumns: number;
+  hasMore: boolean;
+  loading?: boolean;
+  error?: string;
+}
+
 export interface GitProjectView {
   id: string;
   mainRoot: string;
@@ -79,10 +147,13 @@ export interface GitProjectView {
   currentBranch?: string;
   detachedHead?: boolean;
   diff?: DiffStats;
+  subView: GitSubView;
   localBranches: GitBranchTreeNode[];
   remoteBranches: GitBranchTreeNode[];
   localCount: number;
   remoteCount: number;
+  /** Commit graph state when `subView === 'tree'`. */
+  commitGraph?: GitTreeViewState;
 }
 
 export interface SidebarState {
@@ -92,7 +163,9 @@ export interface SidebarState {
   gitProject?: GitProjectView;
 }
 
-export type ExtensionToWebviewMessage = { type: 'state'; state: SidebarState };
+export type ExtensionToWebviewMessage =
+  | { type: 'state'; state: SidebarState }
+  | { type: 'commitDetails'; mainRoot: string; hash: string; details?: GitCommitDetailsView; error?: string };
 
 export type WebviewToExtensionMessage =
   | { type: 'ready' }
@@ -103,6 +176,22 @@ export type WebviewToExtensionMessage =
   | { type: 'showOlderSessions'; projectId: string }
   | { type: 'openGitTree'; mainRoot: string }
   | { type: 'showAgentView' }
+  | { type: 'setGitSubView'; subView: GitSubView }
+  | { type: 'setGitTreeScope'; scope: CommitGraphScope }
+  | { type: 'loadMoreCommits' }
+  | { type: 'requestCommitDetails'; mainRoot: string; hash: string }
+  | {
+      type: 'openCommitFileDiff';
+      mainRoot: string;
+      hash: string;
+      parentHash?: string;
+      status: 'A' | 'M' | 'D' | 'R';
+      path: string;
+      oldPath?: string;
+    }
+  | { type: 'openCommitChanges'; mainRoot: string; hash: string }
+  | { type: 'copyCommitHash'; hash: string }
+  | { type: 'createBranchFromCommit'; mainRoot: string; hash: string }
   | { type: 'openAgentOnBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'checkoutBranch'; mainRoot: string; branch: string; remote: boolean; remoteRef?: string }
   | { type: 'pullRemoteBranch'; mainRoot: string; branch: string; remoteRef: string; remoteName?: string };

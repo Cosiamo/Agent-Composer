@@ -1,7 +1,8 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { DiffStats } from '../types';
+import type { CommitGraphScope, CommitRefKind, DiffStats } from '../types';
+export type { CommitGraphScope, CommitRefKind };
 import { samePath } from './paths';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -773,4 +774,252 @@ export async function uncommittedChangedFiles(cwd: string): Promise<ChangedFile[
 /** Contents of `relPath` at `ref`, exactly as committed. */
 export async function showFile(cwd: string, ref: string, relPath: string): Promise<string> {
   return gitRaw(cwd, ['show', `${ref}:${relPath.replace(/\\/g, '/')}`]);
+}
+
+export interface CommitRef {
+  kind: CommitRefKind;
+  /** Display name (e.g. `master`, `origin/master`, `v0.1.0`, or `HEAD` when detached). */
+  name: string;
+  /** True when HEAD points to this ref (e.g. `HEAD -> master` or detached `HEAD`). */
+  isHead: boolean;
+  /** True when this local branch is checked out in a linked worktree. */
+  isWorktree?: boolean;
+}
+
+export interface CommitLogEntry {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  /** Author Unix timestamp in seconds. */
+  authorTimestamp: number;
+  refs: CommitRef[];
+}
+
+export interface CommitLogPage {
+  commits: CommitLogEntry[];
+  hasMore: boolean;
+}
+
+export interface CommitFileChange extends ChangedFile {
+  added?: number;
+  removed?: number;
+}
+
+export interface CommitDetails {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  author: string;
+  authorEmail: string;
+  authorTimestamp: number;
+  files: CommitFileChange[];
+}
+
+const HASH_RE = /^[0-9a-fA-F]{4,64}$/;
+
+function assertCommitHash(hash: string): string {
+  const trimmed = hash.trim();
+  if (!HASH_RE.test(trimmed)) {
+    throw new Error(`Invalid commit hash "${hash}".`);
+  }
+  return trimmed;
+}
+
+function parseDecorations(raw: string, worktreeBranches: ReadonlySet<string>): CommitRef[] {
+  if (!raw.trim()) return [];
+  const refs: CommitRef[] = [];
+  for (const part of raw.split(', ')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token.startsWith('HEAD -> refs/heads/')) {
+      const name = token.slice('HEAD -> refs/heads/'.length);
+      if (name) refs.push({ kind: 'local', name, isHead: true });
+    } else if (token === 'HEAD') {
+      refs.push({ kind: 'head', name: 'HEAD', isHead: true });
+    } else if (token.startsWith('refs/heads/')) {
+      const name = token.slice('refs/heads/'.length);
+      if (name) {
+        refs.push({
+          kind: 'local',
+          name,
+          isHead: false,
+          ...(worktreeBranches.has(name) ? { isWorktree: true } : {}),
+        });
+      }
+    } else if (token.startsWith('refs/remotes/')) {
+      const short = token.slice('refs/remotes/'.length);
+      const slash = short.indexOf('/');
+      if (slash > 0 && short.slice(slash + 1) !== 'HEAD') {
+        refs.push({ kind: 'remote', name: short, isHead: false });
+      }
+    } else if (token.startsWith('tag: refs/tags/')) {
+      const name = token.slice('tag: refs/tags/'.length);
+      if (name) refs.push({ kind: 'tag', name, isHead: false });
+    }
+  }
+
+  const order = (r: CommitRef): number => {
+    if (r.isHead) return 0;
+    if (r.kind === 'local' && r.isWorktree) return 1;
+    if (r.kind === 'local') return 2;
+    if (r.kind === 'tag') return 3;
+    return 4;
+  };
+  refs.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+  return refs;
+}
+
+/**
+ * Lists topologically ordered commits for the Git Tree graph (`all` branches/remotes/tags or `current` HEAD),
+ * returning up to `limit` commits and `hasMore` when additional history exists.
+ */
+export async function listCommitLog(
+  mainRoot: string,
+  opts: { scope?: CommitGraphScope; limit?: number } = {},
+): Promise<CommitLogPage> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+  if (!(await hasHeadCommit(info.mainRoot))) {
+    return { commits: [], hasMore: false };
+  }
+
+  const scope = opts.scope ?? 'all';
+  const limit = Math.max(1, Math.min(opts.limit ?? 50, 2000));
+  const worktrees = await listWorktrees(info.mainRoot);
+  const worktreeBranches = new Set<string>();
+  for (const wt of worktrees) {
+    if (wt.branch && !samePath(wt.path, info.mainRoot)) {
+      worktreeBranches.add(wt.branch);
+    }
+  }
+
+  const scopeArgs = scope === 'current' ? ['HEAD'] : ['--branches', '--remotes', '--tags', 'HEAD'];
+  const raw = await gitRaw(info.mainRoot, [
+    'log',
+    '--topo-order',
+    '--decorate=full',
+    `--max-count=${limit + 1}`,
+    '--format=%x1e%H%x00%h%x00%P%x00%an%x00%at%x00%D%x00%s',
+    ...scopeArgs,
+  ]);
+
+  const commits: CommitLogEntry[] = [];
+  for (const record of raw.split('\x1e')) {
+    const trimmed = record.replace(/^\r?\n+|\r?\n+$/g, '');
+    if (!trimmed) continue;
+    const [hash, shortHash, parentsRaw, author, tsRaw, decoRaw, ...subjectParts] = trimmed.split('\0');
+    if (!hash) continue;
+    const subject = subjectParts.join('\0').trimEnd();
+    commits.push({
+      hash,
+      shortHash: shortHash || hash.slice(0, 7),
+      parents: parentsRaw ? parentsRaw.split(' ').filter(Boolean) : [],
+      subject,
+      author: author ?? '',
+      authorTimestamp: Number.parseInt(tsRaw ?? '0', 10) || 0,
+      refs: parseDecorations(decoRaw ?? '', worktreeBranches),
+    });
+  }
+
+  const hasMore = commits.length > limit;
+  return {
+    commits: hasMore ? commits.slice(0, limit) : commits,
+    hasMore,
+  };
+}
+
+function parsePerFileNumstatZ(raw: string): Map<string, { added?: number; removed?: number }> {
+  const map = new Map<string, { added?: number; removed?: number }>();
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; ) {
+    const entry = parts[i++];
+    if (!entry) continue;
+    const match = /^(-|\d+)\t(-|\d+)\t(.*)$/.exec(entry);
+    if (!match) continue;
+    const [, a, r, p] = match;
+    const added = a === '-' ? undefined : Number(a);
+    const removed = r === '-' ? undefined : Number(r);
+    if (p) {
+      map.set(p, { added, removed });
+    } else {
+      const oldPath = parts[i++];
+      const newPath = parts[i++];
+      const key = newPath || oldPath;
+      if (key) map.set(key, { added, removed });
+    }
+  }
+  return map;
+}
+
+/** Returns full commit metadata and first-parent changed files (with line counts) for `hash`. */
+export async function getCommitDetails(mainRoot: string, hash: string): Promise<CommitDetails> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+  const cleanHash = assertCommitHash(hash);
+
+  const metaRaw = await gitRaw(info.mainRoot, [
+    'show',
+    '-s',
+    '--format=%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b',
+    cleanHash,
+  ]);
+  const [fullHash, shortHash, parentsRaw, author, authorEmail, tsRaw, subject, ...bodyParts] = metaRaw.split('\0');
+  const resolvedHash = fullHash || cleanHash;
+  const parents = parentsRaw ? parentsRaw.split(' ').filter(Boolean) : [];
+  const firstParent = parents[0];
+
+  const [nameStatusRaw, numstatRaw] = firstParent
+    ? await Promise.all([
+        gitRaw(info.mainRoot, ['diff', '-M', '-z', '--name-status', firstParent, resolvedHash]),
+        gitRaw(info.mainRoot, ['diff', '-M', '-z', '--numstat', firstParent, resolvedHash]),
+      ])
+    : await Promise.all([
+        gitRaw(info.mainRoot, ['diff-tree', '--no-commit-id', '-r', '-M', '-z', '--root', '--name-status', resolvedHash]),
+        gitRaw(info.mainRoot, ['diff-tree', '--no-commit-id', '-r', '-M', '-z', '--root', '--numstat', resolvedHash]),
+      ]);
+
+  const body = bodyParts.join('\0').trim();
+  const stats = parsePerFileNumstatZ(numstatRaw);
+  const files: CommitFileChange[] = parseNameStatusZ(nameStatusRaw)
+    .map((f) => {
+      const s = stats.get(f.path);
+      return {
+        ...f,
+        ...(s?.added !== undefined ? { added: s.added } : {}),
+        ...(s?.removed !== undefined ? { removed: s.removed } : {}),
+      };
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  return {
+    hash: resolvedHash,
+    shortHash: shortHash || cleanHash.slice(0, 7),
+    parents,
+    subject: (subject ?? '').trimEnd(),
+    body,
+    author: author ?? '',
+    authorEmail: authorEmail ?? '',
+    authorTimestamp: Number.parseInt(tsRaw ?? '0', 10) || 0,
+    files,
+  };
+}
+
+/** Creates a new local branch pointing to `commitHash` without switching HEAD or modifying working trees. */
+export async function createBranchAtCommit(mainRoot: string, branchName: string, commitHash: string): Promise<void> {
+  const info = await repoInfo(mainRoot);
+  if (!info) throw new Error(`${mainRoot} is not a Git repository.`);
+  const trimmed = branchName.trim();
+  if (!trimmed || trimmed.startsWith('-')) {
+    throw new Error(`Invalid branch name "${branchName}".`);
+  }
+  const cleanHash = assertCommitHash(commitHash);
+  await runGit(info.mainRoot, ['check-ref-format', '--branch', trimmed]);
+  if (await refExists(info.mainRoot, `refs/heads/${trimmed}`)) {
+    throw new Error(`Branch "${trimmed}" already exists.`);
+  }
+  await runGit(info.mainRoot, ['branch', '--', trimmed, cleanHash]);
 }

@@ -21,6 +21,9 @@ export interface WebviewContextArg {
   remoteRef?: string;
   remoteName?: string;
   worktreePath?: string;
+  hash?: string;
+  shortHash?: string;
+  subject?: string;
 }
 
 export function asContextArg(arg: unknown): WebviewContextArg | undefined {

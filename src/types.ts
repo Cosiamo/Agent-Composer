@@ -2,6 +2,10 @@ export type HarnessId = 'claude' | 'codex' | 'antigravity';
 
 export type AgentStatus = 'starting' | 'idle' | 'working' | 'needs-you' | 'done' | 'running' | 'stopped';
 
+export type CommitGraphScope = 'all' | 'current';
+
+export type CommitRefKind = 'head' | 'local' | 'remote' | 'tag';
+
 /** 1-based, inclusive line range. */
 export interface LineRange {
   start: number;

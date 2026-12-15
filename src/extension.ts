@@ -26,6 +26,12 @@ import {
   openProjectWindowCommand,
   pullRemoteBranchCommand,
 } from './vscode/commands/branches';
+import {
+  copyCommitHashCommand,
+  copyCommitMessageCommand,
+  createBranchFromCommitCommand,
+  openCommitChangesCommand,
+} from './vscode/commands/commits';
 import { resolveAgentId, resolveGitRepoRoot } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
 import { newAgentCommand, openAgentOnBranchCommand } from './vscode/commands/newAgent';
@@ -213,6 +219,15 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       arg,
     ),
   );
+  register('agentComposer.openCommitChanges', (arg?: unknown) => openCommitChangesCommand(arg));
+  register('agentComposer.createBranchFromCommit', (arg?: unknown) =>
+    createBranchFromCommitCommand(
+      { projects, agents, refreshCommitGraph: () => sidebar.refreshCommitGraph() },
+      arg,
+    ),
+  );
+  register('agentComposer.copyCommitHash', (arg?: unknown) => copyCommitHashCommand(arg));
+  register('agentComposer.copyCommitMessage', (arg?: unknown) => copyCommitMessageCommand(arg));
   register('agentComposer.openProjectWindow', (arg?: unknown) =>
     openProjectWindowCommand({ projects, agents, context }, arg),
   );
@@ -225,6 +240,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       agents.refreshBranches(),
       agents.refreshTitles(),
       agents.refreshDiscovered(projects.list()),
+      sidebar.refreshCommitGraph(),
     ]);
     sidebar.pushState();
   });
