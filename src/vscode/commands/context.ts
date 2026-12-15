@@ -144,8 +144,8 @@ export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown)
       mainRoot: r.mainRoot,
     })),
     {
-      title: 'View Git Tree',
-      placeHolder: 'Choose a project whose Git tree to view',
+      title: 'Git Branch View',
+      placeHolder: 'Choose a project to open in Git Branch View',
       matchOnDetail: true,
     },
   );

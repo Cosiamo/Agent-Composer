@@ -21,7 +21,7 @@ import type { ProjectManager } from './projects';
 export const VIEW_ID = 'agentComposer.main';
 export const VIEW_TITLES: Record<ViewMode, string> = {
   agent: 'Agent View',
-  git: 'Git Tree',
+  git: 'Git Branch View',
 };
 
 function currentIconTheme(): IconTheme {
@@ -30,8 +30,8 @@ function currentIconTheme(): IconTheme {
 }
 
 /**
- * Single Activity Bar WebviewView supporting Agent View (default) and a per-project Git Tree view,
- * entered from a project's Git tree button and exited via the Back button.
+ * Single Activity Bar WebviewView supporting Agent View (default) and a per-project Git Branch View,
+ * entered from a project's Git branch button and exited via the Back button.
  */
 export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
@@ -79,7 +79,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.view.description = this.viewMode === 'git' ? repoName : undefined;
   }
 
-  /** Switches the sidebar to the Git tree for a single repository (identified by `mainRoot`). */
+  /** Switches the sidebar to Git Branch View for a single repository (identified by `mainRoot`). */
   async showGitTree(mainRoot: string): Promise<boolean> {
     const repo = this.projects.getGitRepo(mainRoot);
     if (!repo || !repo.isGitRepo) return false;
@@ -92,7 +92,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     return true;
   }
 
-  /** Returns the sidebar to Agent View and clears the selected Git tree repository. */
+  /** Returns the sidebar to Agent View and clears the selected Git Branch View repository. */
   async showAgentView(): Promise<void> {
     this.viewMode = 'agent';
     this.selectedGitMainRoot = undefined;

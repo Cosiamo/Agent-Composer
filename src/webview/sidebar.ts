@@ -253,8 +253,8 @@ function renderAgentProject(project: AgentProjectView): HTMLLIElement {
     gitBtn.dataset.gitTreeProjectId = project.id;
     const gitLabel =
       project.isWorktree && branchText
-        ? `View Git tree for ${project.name} (${branchText} worktree)`
-        : `View Git tree for ${project.name}`;
+        ? `Open Git Branch View for ${project.name} (${branchText} worktree)`
+        : `Open Git Branch View for ${project.name}`;
     gitBtn.setAttribute('aria-label', gitLabel);
     gitBtn.title = gitLabel;
     gitBtn.appendChild(svgIcon(BRANCH_PATH));
@@ -520,7 +520,7 @@ function renderGitView(project: GitProjectView): { header: HTMLElement; body: HT
 
   const nav = document.createElement('nav');
   nav.className = 'git-view-nav';
-  nav.setAttribute('aria-label', 'Git tree');
+  nav.setAttribute('aria-label', 'Git Branch View');
 
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
@@ -633,7 +633,7 @@ function render(state: SidebarState): void {
   rootEl.replaceChildren();
 
   if (state.mode === 'git' && state.gitProject) {
-    document.title = `${state.gitProject.name} Git Tree — Agent Composer`;
+    document.title = `${state.gitProject.name} Git Branch View — Agent Composer`;
     const { header, body, backBtn } = renderGitView(state.gitProject);
     rootEl.append(header, body);
     if (transitionedToGit) {

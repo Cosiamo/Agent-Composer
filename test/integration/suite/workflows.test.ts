@@ -43,7 +43,7 @@ function findBranchNode(nodes: GitBranchTreeNode[], fullName: string, remote = f
   return undefined;
 }
 
-test('activates in Agent View by default, ignores Git Tree with no repos, and serves MCP window context', async () => {
+test('activates in Agent View by default, ignores Git Branch View with no repos, and serves MCP window context', async () => {
   const api = await getApi();
   assert.equal(api.sidebar.mode, 'agent');
   assert.equal(api.sidebar.selectedGitRoot, undefined);
@@ -76,7 +76,7 @@ test('activates in Agent View by default, ignores Git Tree with no repos, and se
   assert.equal(selRes.selection.endLine, 2);
 });
 
-test('opens single-project Git Tree from Agent View with Back navigation and shared worktree trees', async () => {
+test('opens single-project Git Branch View from Agent View with Back navigation and shared worktree branches', async () => {
   const api = await getApi();
   const repo = process.env.AC_TEST_REPO!;
   const secondRepo = process.env.AC_TEST_REPO_2!;
@@ -98,7 +98,7 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     assert.equal(state.agentProjects.find((p) => p.id === mainProject.id)?.isGitRepo, true);
     assert.equal(state.agentProjects.find((p) => p.id === plainProject.id)?.isGitRepo, false);
 
-    // Opening Git Tree for repo #1 displays ONLY repo #1's branches
+    // Opening Git Branch View for repo #1 displays ONLY repo #1's branches
     await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: repo });
     assert.equal(api.sidebar.mode, 'git');
     assert.equal(norm(api.sidebar.selectedGitRoot!), norm(repo));
@@ -175,14 +175,14 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     assert.equal(api.sidebar.selectedGitRoot, undefined);
     assert.equal(api.sidebar.buildState().gitProject, undefined);
 
-    // Opening Git Tree for repo #2 displays ONLY repo #2's branches
+    // Opening Git Branch View for repo #2 displays ONLY repo #2's branches
     await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: secondProject.id });
     state = api.sidebar.buildState();
     assert.equal(state.mode, 'git');
     assert.equal(norm(state.gitProject!.mainRoot), norm(secondRepo));
     assert.deepEqual(flattenBranchNames(state.gitProject!.localBranches), ['dev', 'main']);
 
-    // Non-Git project cannot open a Git Tree
+    // Non-Git project cannot open Git Branch View
     await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: plainProject.id });
     assert.equal(norm(api.sidebar.selectedGitRoot!), norm(secondRepo));
 
@@ -215,7 +215,7 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     });
     assert.equal(await currentBranch(repo), 'master');
 
-    // Worktree mode: creates a SEPARATE project in Agent View, sharing the repository's single Git Tree
+    // Worktree mode: creates a SEPARATE project in Agent View, sharing the repository's single Git Branch View
     const wtAgent = await startAgent(
       { projects: api.projects, agents: api.agents },
       {
@@ -236,7 +236,7 @@ test('opens single-project Git Tree from Agent View with Back navigation and sha
     assert.equal(wtProject.branch, 'feature/checkout-test');
     assert.equal(wtProject.agents.length, 1);
 
-    // Opening Git Tree from the worktree project opens the shared repository Git Tree with worktree badge
+    // Opening Git Branch View from the worktree project opens the shared repository branches with worktree badge
     await vscode.commands.executeCommand('agentComposer.showGitView', { projectId: wtProject.id });
     state = api.sidebar.buildState();
     assert.equal(state.mode, 'git');

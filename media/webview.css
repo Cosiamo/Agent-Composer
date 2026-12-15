@@ -378,7 +378,7 @@ button:focus-visible {
   color: var(--vscode-textLink-activeForeground);
 }
 
-/* Single-project Git Tree view */
+/* Single-project Git Branch View */
 .git-view-header {
   position: sticky;
   top: 0;

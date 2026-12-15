@@ -101,7 +101,7 @@ export class ProjectManager implements vscode.Disposable {
   }
 
   /**
-   * Deduplicated project list for Git tree lookups: worktrees share branches with their main repository,
+   * Deduplicated project list for Git Branch View lookups: worktrees share branches with their main repository,
    * so each unique `mainRoot` maps to one repository summary with all of its local and remote branches.
    */
   listGitRepos(): GitRepoSummary[] {

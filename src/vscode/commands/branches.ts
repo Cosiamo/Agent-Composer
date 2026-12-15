@@ -29,7 +29,7 @@ export async function checkoutBranchCommand(
 ): Promise<void> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch) {
-    throw new Error("Right-click a branch in a project's Git Tree to check it out.");
+    throw new Error("Right-click a branch in a project's Git Branch View to check it out.");
   }
   try {
     await switchBranch(ctx.mainRoot, {
@@ -49,7 +49,7 @@ export async function fetchRemotesCommand(
 ): Promise<FetchRemotesResult> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot) {
-    throw new Error("Right-click Remote in a project's Git Tree to fetch.");
+    throw new Error("Right-click Remote in a project's Git Branch View to fetch.");
   }
   const remoteName = ctx.remoteName;
   const notify = deps.notify ?? ((msg: string) => vscode.window.showInformationMessage(msg));
@@ -82,7 +82,7 @@ export async function pullRemoteBranchCommand(
 ): Promise<PullRemoteBranchResult> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch || !ctx.remoteRef) {
-    throw new Error("Right-click a remote branch or an out-of-sync local branch in a project's Git Tree to pull it.");
+    throw new Error("Right-click a remote branch or an out-of-sync local branch in a project's Git Branch View to pull it.");
   }
   const remoteRef = ctx.remoteRef;
   const branch = ctx.branch;
@@ -123,7 +123,7 @@ export async function openBranchWorktreeCommand(
 ): Promise<string> {
   const ctx = asContextArg(arg);
   if (!ctx?.mainRoot || !ctx.branch) {
-    throw new Error("Right-click a branch in a project's Git Tree to open it as a worktree.");
+    throw new Error("Right-click a branch in a project's Git Branch View to open it as a worktree.");
   }
   const override = vscode.workspace.getConfiguration('agentComposer').get<string>('worktreesFolder')?.trim() || undefined;
   const result = await addWorktree(ctx.mainRoot, {

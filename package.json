@@ -45,7 +45,7 @@
       },
       {
         "command": "agentComposer.showGitView",
-        "title": "View Git Tree",
+        "title": "Open Git Branch View",
         "category": "Agent Composer",
         "icon": "$(git-branch)"
       },

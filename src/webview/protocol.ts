@@ -88,7 +88,7 @@ export interface GitProjectView {
 export interface SidebarState {
   mode: ViewMode;
   agentProjects: AgentProjectView[];
-  /** Selected repository's Git tree when `mode === 'git'`. */
+  /** Selected repository's branches when `mode === 'git'`. */
   gitProject?: GitProjectView;
 }
 
