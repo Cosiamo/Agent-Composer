@@ -164,9 +164,63 @@
         "icon": "$(debug-disconnect)"
       },
       {
+        "command": "agentComposer.openCommitChanges",
+        "title": "View Commit Changes",
+        "category": "Agent Composer",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "agentComposer.createBranchFromCommit",
+        "title": "Create Branch from Commit…",
+        "category": "Agent Composer",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "agentComposer.copyCommitHash",
+        "title": "Copy Commit Hash",
+        "category": "Agent Composer",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "agentComposer.copyCommitMessage",
+        "title": "Copy Commit Message",
+        "category": "Agent Composer",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "agentComposer.dockWorkingPanelTop",
+        "title": "Top",
+        "category": "Agent Composer",
+        "enablement": "agentComposer.workingPanelPosition != 'top'"
+      },
+      {
+        "command": "agentComposer.dockWorkingPanelBottom",
+        "title": "Bottom",
+        "category": "Agent Composer",
+        "enablement": "agentComposer.workingPanelPosition != 'bottom'"
+      },
+      {
+        "command": "agentComposer.dockWorkingPanelLeft",
+        "title": "Left",
+        "category": "Agent Composer",
+        "enablement": "agentComposer.workingPanelPosition != 'left'"
+      },
+      {
+        "command": "agentComposer.dockWorkingPanelRight",
+        "title": "Right",
+        "category": "Agent Composer",
+        "enablement": "agentComposer.workingPanelPosition != 'right'"
+      },
+      {
         "command": "agentComposer.sendSelection",
         "title": "Send to Agent Tab…",
         "category": "Agent Composer"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "agentComposer.workingPanelPosition",
+        "label": "Panel Position"
       }
     ],
     "menus": {
@@ -287,6 +341,49 @@
           "command": "agentComposer.openProjectWindow",
           "when": "webviewId == 'agentComposer.main' && (webviewSection == 'branch-local' || webviewSection == 'branch-worktree')",
           "group": "3_open@1"
+        },
+        {
+          "command": "agentComposer.openCommitChanges",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'git-commit'",
+          "group": "1_inspect@1"
+        },
+        {
+          "command": "agentComposer.createBranchFromCommit",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'git-commit'",
+          "group": "2_branch@1"
+        },
+        {
+          "command": "agentComposer.copyCommitHash",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'git-commit'",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "agentComposer.copyCommitMessage",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'git-commit'",
+          "group": "3_copy@2"
+        },
+        {
+          "submenu": "agentComposer.workingPanelPosition",
+          "when": "webviewId == 'agentComposer.main' && webviewSection == 'working-changes-panel'",
+          "group": "1_layout@1"
+        }
+      ],
+      "agentComposer.workingPanelPosition": [
+        {
+          "command": "agentComposer.dockWorkingPanelTop",
+          "group": "1_position@1"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelBottom",
+          "group": "1_position@2"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelLeft",
+          "group": "1_position@3"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelRight",
+          "group": "1_position@4"
         }
       ],
       "editor/context": [
@@ -330,6 +427,38 @@
         },
         {
           "command": "agentComposer.detachWorktree",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.openCommitChanges",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.createBranchFromCommit",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.copyCommitHash",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.copyCommitMessage",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelTop",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelBottom",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelLeft",
+          "when": "false"
+        },
+        {
+          "command": "agentComposer.dockWorkingPanelRight",
           "when": "false"
         },
         {

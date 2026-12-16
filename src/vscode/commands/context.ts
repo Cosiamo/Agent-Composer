@@ -21,6 +21,9 @@ export interface WebviewContextArg {
   remoteRef?: string;
   remoteName?: string;
   worktreePath?: string;
+  hash?: string;
+  shortHash?: string;
+  subject?: string;
 }
 
 export function asContextArg(arg: unknown): WebviewContextArg | undefined {
@@ -98,8 +101,13 @@ export async function resolveProjectId(
   return picked?.id;
 }
 
-/** Resolves a Git repository's `mainRoot` from a command arg, webview context, or QuickPick. */
-export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown): Promise<string | undefined> {
+export interface GitRepoTarget {
+  mainRoot: string;
+  checkoutRoot: string;
+}
+
+/** Resolves a Git repository's `mainRoot` and active `checkoutRoot` from a command arg, webview context, or QuickPick. */
+export async function resolveGitRepoTarget(projects: ProjectManager, arg: unknown): Promise<GitRepoTarget | undefined> {
   if (typeof arg === 'string') {
     const byId = projects.get(arg);
     const repo = byId ? projects.getGitRepo(byId.mainRoot) : projects.getGitRepo(arg);
@@ -108,7 +116,7 @@ export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown)
       void vscode.window.showInformationMessage(`${repo.name} is not a Git repository.`);
       return undefined;
     }
-    return repo.mainRoot;
+    return { mainRoot: repo.mainRoot, checkoutRoot: byId?.root ?? repo.mainRoot };
   }
 
   const ctx = asContextArg(arg);
@@ -126,7 +134,8 @@ export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown)
       void vscode.window.showInformationMessage(`${repo.name} is not a Git repository.`);
       return undefined;
     }
-    return repo.mainRoot;
+    const checkoutRoot = ctx.root ?? target?.root ?? repo.mainRoot;
+    return { mainRoot: repo.mainRoot, checkoutRoot };
   }
 
   const repos = projects.listGitRepos().filter((r) => r.isGitRepo);
@@ -134,7 +143,7 @@ export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown)
     void vscode.window.showInformationMessage('No Git repositories are associated with Agent Composer yet.');
     return undefined;
   }
-  if (repos.length === 1) return repos[0].mainRoot;
+  if (repos.length === 1) return { mainRoot: repos[0].mainRoot, checkoutRoot: repos[0].mainRoot };
 
   const picked = await vscode.window.showQuickPick(
     repos.map((r) => ({
@@ -149,5 +158,10 @@ export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown)
       matchOnDetail: true,
     },
   );
-  return picked?.mainRoot;
+  return picked ? { mainRoot: picked.mainRoot, checkoutRoot: picked.mainRoot } : undefined;
+}
+
+/** Resolves a Git repository's `mainRoot` from a command arg, webview context, or QuickPick. */
+export async function resolveGitRepoRoot(projects: ProjectManager, arg: unknown): Promise<string | undefined> {
+  return (await resolveGitRepoTarget(projects, arg))?.mainRoot;
 }

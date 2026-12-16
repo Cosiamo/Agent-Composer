@@ -14,6 +14,27 @@ import {
   resumeAgentCommand,
   viewAgentUsageCommand,
 } from '../../../src/vscode/commands/agentActions';
+import {
+  copyCommitHashCommand,
+  copyCommitMessageCommand,
+  createBranchFromCommitCommand,
+  openCommitChangesCommand,
+  openCommitFileDiffCommand,
+} from '../../../src/vscode/commands/commits';
+import {
+  applyStashCommand,
+  commitChangesCommand,
+  discardWorkingChangesCommand,
+  dropStashCommand,
+  openWorkingFileDiffCommand,
+  popStashCommand,
+  pushCurrentBranchCommand,
+  stageAllCommand,
+  stageFilesCommand,
+  stashChangesCommand,
+  unstageAllCommand,
+  unstageFilesCommand,
+} from '../../../src/vscode/commands/workingTree';
 import { openUncommittedChanges } from '../../../src/vscode/commands/diff';
 import { startAgent } from '../../../src/vscode/commands/newAgent';
 import { removeProjectFlow } from '../../../src/vscode/commands/projects';
@@ -755,4 +776,291 @@ test('discovers external Antigravity CLI sessions, reads output and usage, dismi
   assert.ok(!projView.agents.some((a) => a.id === promoted.id || a.id === agyMainView.id));
 
   await api.projects.remove(project.id);
+});
+
+test('switches from Git Branch View to Git Tree commit graph, toggles scope, inspects diffs, copies hash/message, and creates branch from commit', async () => {
+  const api = await getApi();
+  const repo = process.env.AC_TEST_REPO!;
+  const project = await api.projects.addFolder(repo);
+  const createdBranch = 'feature/from-graph-test';
+
+  try {
+    await vscode.commands.executeCommand('agentComposer.showGitView', { mainRoot: repo });
+    const initialState = api.sidebar.buildState();
+    assert.equal(initialState.mode, 'git');
+    assert.equal(initialState.gitProject?.subView, 'branches');
+    assert.equal(initialState.gitProject?.commitGraph, undefined);
+
+    // Switch to Git Tree commit graph (defaults to all branches)
+    await api.sidebar.setGitSubView('tree');
+    const allState = api.sidebar.buildState();
+    assert.equal(api.sidebar.subView, 'tree');
+    assert.equal(allState.gitProject?.subView, 'tree');
+    assert.ok(allState.gitProject?.commitGraph);
+    assert.equal(allState.gitProject.commitGraph.scope, 'all');
+    const allRows = allState.gitProject.commitGraph.rows;
+    assert.ok(allRows.length >= 3, 'All-branches graph includes master and feature branch commits');
+    assert.ok(allState.gitProject.commitGraph.maxColumns >= 2, 'Graph lays out multiple lanes across branches');
+    const headRow = allRows.find((r) => r.isHead);
+    assert.ok(headRow, 'Marks HEAD commit');
+    assert.ok(headRow.refs.some((r) => r.isHead && r.name === 'master'));
+    assert.ok(
+      allRows.some((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test')),
+      'Includes non-current branch commit in all-branches scope',
+    );
+
+    // Toggle scope to Current branch only
+    await api.sidebar.setGitTreeScope('current');
+    const currentState = api.sidebar.buildState();
+    assert.ok(currentState.gitProject?.commitGraph);
+    assert.equal(currentState.gitProject.commitGraph.scope, 'current');
+    const currentRows = currentState.gitProject.commitGraph.rows;
+    assert.ok(currentRows.length < allRows.length, 'Current-branch scope filters out unmerged branch commits');
+    assert.ok(!currentRows.some((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test')));
+
+    // Switch back to All branches
+    await api.sidebar.setGitTreeScope('all');
+    const restoredGraph = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.ok(restoredGraph);
+    const targetRow = restoredGraph.rows.find((r) => r.refs.some((ref) => ref.name === 'feature/checkout-test'))!;
+    assert.ok(targetRow);
+
+    // Copy commit hash and commit message
+    let copiedHash = '';
+    const returnedHash = await copyCommitHashCommand({ hash: targetRow.hash }, async (txt) => {
+      copiedHash = txt;
+    });
+    assert.equal(returnedHash, targetRow.hash);
+    assert.equal(copiedHash, targetRow.hash);
+
+    let copiedMessage = '';
+    const returnedMsg = await copyCommitMessageCommand({ mainRoot: repo, hash: targetRow.hash }, async (txt) => {
+      copiedMessage = txt;
+    });
+    assert.equal(returnedMsg, targetRow.subject);
+    assert.equal(copiedMessage, targetRow.subject);
+
+    // Open single-file commit diff and multi-file commit changes viewer
+    assert.equal(
+      await openCommitFileDiffCommand({
+        mainRoot: repo,
+        hash: targetRow.hash,
+        parentHash: targetRow.parents[0],
+        status: 'M',
+        path: 'src/feature.ts',
+      }),
+      true,
+    );
+    assert.equal(await openCommitChangesCommand({ mainRoot: repo, hash: targetRow.hash }), true);
+
+    // Create a new branch from commit without switching HEAD
+    const branch = await createBranchFromCommitCommand(
+      {
+        projects: api.projects,
+        agents: api.agents,
+        refreshCommitGraph: () => api.sidebar.refreshCommitGraph(),
+        promptBranchName: async () => createdBranch,
+        notifyCreated: async () => undefined,
+      },
+      { mainRoot: repo, hash: targetRow.hash, shortHash: targetRow.shortHash },
+    );
+    assert.equal(branch, createdBranch);
+    assert.equal(await currentBranch(repo), 'master');
+
+    const afterBranchState = api.sidebar.buildState();
+    assert.ok(afterBranchState.gitProject?.commitGraph);
+    const updatedRow = afterBranchState.gitProject.commitGraph.rows.find((r) => r.hash === targetRow.hash);
+    assert.ok(
+      updatedRow?.refs.some((ref) => ref.kind === 'local' && ref.name === createdBranch),
+      'New branch ref immediately appears on the commit in Git Tree',
+    );
+    assert.ok(flattenBranchNames(afterBranchState.gitProject.localBranches).includes(createdBranch));
+
+    // Switch back to Branches tab and then Agent View
+    await api.sidebar.setGitSubView('branches');
+    assert.equal(api.sidebar.buildState().gitProject?.subView, 'branches');
+    await api.sidebar.showAgentView();
+    assert.equal(api.sidebar.mode, 'agent');
+  } finally {
+    await api.sidebar.showAgentView();
+    try {
+      await runGit(repo, ['branch', '-D', createdBranch]);
+    } catch {
+      // Ignore if test failed before creating branch
+    }
+    await api.projects.refreshGit();
+    if (api.projects.get(project.id)) await api.projects.remove(project.id);
+  }
+});
+
+test('Git Tree Working Changes panel: dock/resize prefs, staging checkboxes, revert, stash/pop, commit, and push ahead count', async () => {
+  const api = await getApi();
+  const work = process.env.AC_TEST_WORK!;
+  const sandbox = path.join(work, 'working-changes-panel-test');
+  const bare = path.join(sandbox, 'origin.git');
+  const repo = path.join(sandbox, 'repo');
+  fs.mkdirSync(bare, { recursive: true });
+  await runGit(bare, ['init', '--bare', '-b', 'master']);
+  await runGit(sandbox, ['clone', bare, repo]);
+  await runGit(repo, ['config', 'user.email', 'test@example.com']);
+  await runGit(repo, ['config', 'user.name', 'Test']);
+  await runGit(repo, ['config', 'commit.gpgsign', 'false']);
+  fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n');
+  await runGit(repo, ['add', '-A']);
+  await runGit(repo, ['commit', '-m', 'Initial commit']);
+  await runGit(repo, ['push', '-u', 'origin', 'master']);
+
+  const project = await api.projects.addFolder(repo);
+  const workingDeps = () => ({
+    projects: api.projects,
+    agents: api.agents,
+    refreshTree: () => api.sidebar.refreshGitTree(),
+    notify: async () => undefined,
+  });
+
+  try {
+    await api.sidebar.showGitTree(repo, 'tree', repo);
+    let tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.ok(tree?.workingTree);
+    assert.equal(tree.workingTree.panel.position, 'bottom');
+    assert.equal(tree.workingTree.panel.open, true);
+    assert.equal(tree.workingTree.files.length, 0);
+    assert.equal(tree.workingTree.pushStatus.aheadCount, 0);
+
+    // 1. Panel docking position via context-menu commands, clamped size percentage, and hide/show toggle
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelRight');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 55 });
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.panel.position, 'right');
+    assert.equal(tree?.workingTree?.panel.sizePct, 55);
+
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelLeft');
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.panel.position, 'left');
+
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelTop');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 99, open: false });
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.panel.position, 'top');
+    assert.equal(tree?.workingTree?.panel.sizePct, 75, 'Clamps sizePct to max 75%');
+    assert.equal(tree?.workingTree?.panel.open, false);
+
+    await vscode.commands.executeCommand('agentComposer.dockWorkingPanelBottom');
+    await api.sidebar.setWorkingPanelPrefs({ sizePct: 42, open: true });
+
+    // 2. Working tree lists modified + untracked files; stage/unstage toggles update stagedCount
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');
+    fs.writeFileSync(path.join(repo, 'temp.txt'), 'scratch file\n');
+    await api.sidebar.refreshGitTree();
+
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.files.length, 2);
+    assert.equal(tree?.workingTree?.stagedCount, 0);
+
+    await stageFilesCommand(workingDeps(), repo, ['app.ts']);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.stagedCount, 1);
+    const appFile = tree!.workingTree!.files.find((f) => f.path === 'app.ts')!;
+    assert.equal(appFile.staged, true);
+    assert.equal(appFile.unstaged, false);
+
+    // Open single-file diff for a working-tree file
+    assert.equal(await openWorkingFileDiffCommand({ checkoutRoot: repo, file: appFile }), true);
+
+    // 3. Per-file discard removes untracked file after confirmation, keeping staged app.ts
+    const discarded = await discardWorkingChangesCommand(
+      { ...workingDeps(), ask: async (_m, _d, confirm) => confirm },
+      repo,
+      ['temp.txt'],
+    );
+    assert.equal(discarded, true);
+    assert.equal(fs.existsSync(path.join(repo, 'temp.txt')), false);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.files.length, 1);
+
+    // 4. Unstage, stash with message, apply/drop, and pop stash
+    await unstageFilesCommand(workingDeps(), repo, ['app.ts']);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stagedCount, 0);
+
+    await stashChangesCommand({ ...workingDeps(), promptStashMessage: async () => 'WIP integration' }, repo);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.files.length, 0);
+    assert.equal(tree?.workingTree?.stashes.length, 1);
+    assert.match(tree!.workingTree!.stashes[0].message, /WIP integration/);
+
+    await applyStashCommand(workingDeps(), repo, 'stash@{0}');
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.files.length, 1);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stashes.length, 1);
+
+    await dropStashCommand({ ...workingDeps(), ask: async (_m, _d, confirm) => confirm }, repo, 'stash@{0}');
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stashes.length, 0);
+
+    await stashChangesCommand({ ...workingDeps(), promptStashMessage: async () => '' }, repo);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stashes.length, 1);
+    await popStashCommand(workingDeps(), repo, 'stash@{0}');
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stashes.length, 0);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.files.length, 1);
+
+    // 5. Stage all, unstage all, re-stage, and commit -> commit appears in Git Tree & aheadCount increments to 1
+    await stageAllCommand(workingDeps(), repo);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stagedCount, 1);
+    await unstageAllCommand(workingDeps(), repo);
+    assert.equal(api.sidebar.buildState().gitProject?.commitGraph?.workingTree?.stagedCount, 0);
+    await stageAllCommand(workingDeps(), repo);
+
+    let clearedRoot = '';
+    const committed = await commitChangesCommand(
+      {
+        ...workingDeps(),
+        onCommitSucceeded: (r) => {
+          clearedRoot = r;
+        },
+      },
+      repo,
+      'Updates app version to 2\n\nVerified in integration test.',
+    );
+    assert.ok(committed?.hash);
+    assert.equal(clearedRoot, repo);
+
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.files.length, 0);
+    assert.equal(tree?.rows[0]?.hash, committed.hash);
+    assert.equal(tree?.rows[0]?.subject, 'Updates app version to 2');
+    assert.equal(tree?.workingTree?.pushStatus.aheadCount, 1);
+    assert.equal(tree?.workingTree?.pushStatus.canPush, true);
+
+    // 6. Push commits -> aheadCount drops back to 0 and remote receives commit
+    const pushed = await pushCurrentBranchCommand(workingDeps(), repo);
+    assert.equal(pushed?.branch, 'master');
+    assert.equal(pushed?.published, false);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.pushStatus.aheadCount, 0);
+    assert.equal((await runGit(bare, ['rev-parse', 'refs/heads/master'])).trim(), committed.hash);
+
+    // 7. New branch without upstream tracks aheadCount and publishes on push
+    await runGit(repo, ['switch', '-c', 'feature/publish_panel']);
+    fs.writeFileSync(path.join(repo, 'feature.ts'), 'export const feat = true;\n');
+    await stageAllCommand(workingDeps(), repo);
+    const featCommit = await commitChangesCommand(workingDeps(), repo, 'Adds publish panel feature');
+    assert.ok(featCommit?.hash);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.pushStatus.needsPublish, true);
+    assert.equal(tree?.workingTree?.pushStatus.aheadCount, 1);
+
+    const published = await pushCurrentBranchCommand(workingDeps(), repo);
+    assert.equal(published?.published, true);
+    tree = api.sidebar.buildState().gitProject?.commitGraph;
+    assert.equal(tree?.workingTree?.pushStatus.needsPublish, false);
+    assert.equal(tree?.workingTree?.pushStatus.aheadCount, 0);
+    assert.equal((await runGit(bare, ['rev-parse', 'refs/heads/feature/publish_panel'])).trim(), featCommit.hash);
+  } finally {
+    await api.sidebar.setWorkingPanelPrefs({ position: 'bottom', sizePct: 42, open: true });
+    await api.sidebar.showAgentView();
+    if (api.projects.get(project.id)) await api.projects.remove(project.id);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    try {
+      fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // runTest.js removes the parent temp directory after VS Code exits
+    }
+  }
 });

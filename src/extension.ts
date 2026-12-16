@@ -26,7 +26,13 @@ import {
   openProjectWindowCommand,
   pullRemoteBranchCommand,
 } from './vscode/commands/branches';
-import { resolveAgentId, resolveGitRepoRoot } from './vscode/commands/context';
+import {
+  copyCommitHashCommand,
+  copyCommitMessageCommand,
+  createBranchFromCommitCommand,
+  openCommitChangesCommand,
+} from './vscode/commands/commits';
+import { resolveAgentId, resolveGitRepoTarget } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
 import { newAgentCommand, openAgentOnBranchCommand } from './vscode/commands/newAgent';
 import { addProjectFlow, removeProjectFlow } from './vscode/commands/projects';
@@ -77,10 +83,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
     { getProjects: () => projects.list() },
   );
 
-  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents);
+  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents, ctx.globalState);
   const usagePanel = new UsagePanelManager(agents);
 
   await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
+  await vscode.commands.executeCommand('setContext', 'agentComposer.workingPanelPosition', sidebar.panelPrefs.position);
 
   ctx.subscriptions.push(
     state,
@@ -160,8 +167,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
     await sidebar.showAgentView();
   });
   register('agentComposer.showGitView', async (arg?: unknown) => {
-    const mainRoot = await resolveGitRepoRoot(projects, arg);
-    if (mainRoot) await sidebar.showGitTree(mainRoot);
+    const target = await resolveGitRepoTarget(projects, arg);
+    if (target) await sidebar.showGitTree(target.mainRoot, 'branches', target.checkoutRoot);
   });
 
   register('agentComposer.addProject', () =>
@@ -213,6 +220,19 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       arg,
     ),
   );
+  register('agentComposer.openCommitChanges', (arg?: unknown) => openCommitChangesCommand(arg));
+  register('agentComposer.createBranchFromCommit', (arg?: unknown) =>
+    createBranchFromCommitCommand(
+      { projects, agents, refreshCommitGraph: () => sidebar.refreshGitTree() },
+      arg,
+    ),
+  );
+  register('agentComposer.copyCommitHash', (arg?: unknown) => copyCommitHashCommand(arg));
+  register('agentComposer.copyCommitMessage', (arg?: unknown) => copyCommitMessageCommand(arg));
+  register('agentComposer.dockWorkingPanelTop', () => sidebar.setWorkingPanelPrefs({ position: 'top' }));
+  register('agentComposer.dockWorkingPanelBottom', () => sidebar.setWorkingPanelPrefs({ position: 'bottom' }));
+  register('agentComposer.dockWorkingPanelLeft', () => sidebar.setWorkingPanelPrefs({ position: 'left' }));
+  register('agentComposer.dockWorkingPanelRight', () => sidebar.setWorkingPanelPrefs({ position: 'right' }));
   register('agentComposer.openProjectWindow', (arg?: unknown) =>
     openProjectWindowCommand({ projects, agents, context }, arg),
   );
@@ -225,6 +245,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       agents.refreshBranches(),
       agents.refreshTitles(),
       agents.refreshDiscovered(projects.list()),
+      sidebar.refreshGitTree(),
     ]);
     sidebar.pushState();
   });
