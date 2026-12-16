@@ -12,6 +12,7 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider {
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     try {
       const { cwd, ref, path } = JSON.parse(uri.query) as { cwd: string; ref: string; path: string };
+      if (!ref) return '';
       return await showFile(cwd, ref, path);
     } catch {
       return '';

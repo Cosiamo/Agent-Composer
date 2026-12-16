@@ -166,6 +166,7 @@ export function antigravityStatusUpdate(payload: any, previousStatus?: AgentStat
       if (convId) update.conversationStarted = true;
     } else {
       update.status = 'idle';
+      if (convId) update.conversationStarted = true;
     }
   } else if (state === 'error') {
     update.status = wasActive ? 'done' : 'idle';

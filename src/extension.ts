@@ -20,16 +20,23 @@ import {
 import {
   checkoutBranchCommand,
   detachWorktreeCommand,
+  fetchRemotesCommand,
   openBranchWorktreeCommand,
   openFolderWindow,
   openProjectWindowCommand,
+  pullRemoteBranchCommand,
 } from './vscode/commands/branches';
-import { resolveAgentId } from './vscode/commands/context';
+import {
+  copyCommitHashCommand,
+  copyCommitMessageCommand,
+  createBranchFromCommitCommand,
+  openCommitChangesCommand,
+} from './vscode/commands/commits';
+import { resolveAgentId, resolveGitRepoTarget } from './vscode/commands/context';
 import { openUncommittedChanges } from './vscode/commands/diff';
 import { newAgentCommand, openAgentOnBranchCommand } from './vscode/commands/newAgent';
 import { addProjectFlow, removeProjectFlow } from './vscode/commands/projects';
 import { sendSelectionCommand } from './vscode/commands/sendSelection';
-import type { ViewMode } from './webview/protocol';
 
 export interface AgentComposerApi {
   windowId: string;
@@ -43,8 +50,6 @@ export interface AgentComposerApi {
   sidebar: SidebarViewProvider;
   usagePanel: UsagePanelManager;
 }
-
-const VIEW_MODE_KEY = 'agentComposer.viewMode';
 
 function guarded<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R | undefined> {
   return async (...args: A) => {
@@ -67,24 +72,29 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   const state = new WindowState(windowId);
   const context = new ContextService(windowId, state, registry);
   const projects = new ProjectManager(ctx.workspaceState);
-  const agents = new AgentManager(ctx, {
-    get port() {
-      return server.port;
+  const agents = new AgentManager(
+    ctx,
+    {
+      get port() {
+        return server.port;
+      },
+      token,
     },
-    token,
-  });
+    { getProjects: () => projects.list() },
+  );
 
-  // Default to Agent View; remember last view mode globally.
-  const savedMode = ctx.globalState.get<ViewMode>(VIEW_MODE_KEY);
-  const initialMode: ViewMode = savedMode === 'git' ? 'git' : 'agent';
-  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents, initialMode);
+  const sidebar = new SidebarViewProvider(ctx.extensionUri, projects, agents, ctx.globalState);
   const usagePanel = new UsagePanelManager(agents);
 
-  await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', initialMode);
+  await vscode.commands.executeCommand('setContext', 'agentComposer.viewMode', 'agent');
+  await vscode.commands.executeCommand('setContext', 'agentComposer.workingPanelPosition', sidebar.panelPrefs.position);
 
   ctx.subscriptions.push(
     state,
     projects,
+    projects.onDidChange(() => {
+      void agents.refreshDiscovered(projects.list());
+    }),
     agents,
     sidebar,
     usagePanel,
@@ -153,12 +163,13 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   const register = (id: string, fn: (...args: any[]) => Promise<unknown>) =>
     ctx.subscriptions.push(vscode.commands.registerCommand(id, guarded(fn)));
 
-  for (const mode of ['agent', 'git'] as const) {
-    register(mode === 'agent' ? 'agentComposer.showAgentView' : 'agentComposer.showGitView', async () => {
-      await sidebar.setMode(mode);
-      await ctx.globalState.update(VIEW_MODE_KEY, mode);
-    });
-  }
+  register('agentComposer.showAgentView', async () => {
+    await sidebar.showAgentView();
+  });
+  register('agentComposer.showGitView', async (arg?: unknown) => {
+    const target = await resolveGitRepoTarget(projects, arg);
+    if (target) await sidebar.showGitTree(target.mainRoot, 'branches', target.checkoutRoot);
+  });
 
   register('agentComposer.addProject', () =>
     addProjectFlow({ projects, context, memento: ctx.globalState }),
@@ -188,11 +199,17 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   );
   register('agentComposer.openAgentFolder', async (arg?: unknown) => {
     const id = await resolveAgentId(agents, arg, 'Agent whose folder to open');
-    const agent = id ? agents.get(id) : undefined;
+    const agent = id ? agents.getInspectable(id) : undefined;
     if (agent) await openFolderWindow(agent.cwd, context);
   });
   register('agentComposer.checkoutBranch', (arg?: unknown) =>
     checkoutBranchCommand({ projects, agents }, arg),
+  );
+  register('agentComposer.fetchRemotes', (arg?: unknown) =>
+    fetchRemotesCommand({ projects, agents }, arg),
+  );
+  register('agentComposer.pullRemoteBranch', (arg?: unknown) =>
+    pullRemoteBranchCommand({ projects, agents }, arg),
   );
   register('agentComposer.openBranchWorktree', (arg?: unknown) =>
     openBranchWorktreeCommand({ projects }, arg),
@@ -203,6 +220,19 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
       arg,
     ),
   );
+  register('agentComposer.openCommitChanges', (arg?: unknown) => openCommitChangesCommand(arg));
+  register('agentComposer.createBranchFromCommit', (arg?: unknown) =>
+    createBranchFromCommitCommand(
+      { projects, agents, refreshCommitGraph: () => sidebar.refreshGitTree() },
+      arg,
+    ),
+  );
+  register('agentComposer.copyCommitHash', (arg?: unknown) => copyCommitHashCommand(arg));
+  register('agentComposer.copyCommitMessage', (arg?: unknown) => copyCommitMessageCommand(arg));
+  register('agentComposer.dockWorkingPanelTop', () => sidebar.setWorkingPanelPrefs({ position: 'top' }));
+  register('agentComposer.dockWorkingPanelBottom', () => sidebar.setWorkingPanelPrefs({ position: 'bottom' }));
+  register('agentComposer.dockWorkingPanelLeft', () => sidebar.setWorkingPanelPrefs({ position: 'left' }));
+  register('agentComposer.dockWorkingPanelRight', () => sidebar.setWorkingPanelPrefs({ position: 'right' }));
   register('agentComposer.openProjectWindow', (arg?: unknown) =>
     openProjectWindowCommand({ projects, agents, context }, arg),
   );
@@ -212,13 +242,16 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentCompo
   register('agentComposer.refresh', async () => {
     await Promise.all([
       projects.refreshGit(),
-      agents.refreshBranches(agents.list().map((a) => a.id)),
+      agents.refreshBranches(),
       agents.refreshTitles(),
+      agents.refreshDiscovered(projects.list()),
+      sidebar.refreshGitTree(),
     ]);
     sidebar.pushState();
   });
 
   await Promise.all([projects.refreshGit(), agents.restore()]);
+  await agents.refreshDiscovered(projects.list());
   sidebar.updateBadge();
   sidebar.pushState();
 

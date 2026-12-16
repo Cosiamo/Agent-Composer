@@ -101,8 +101,8 @@ export class ProjectManager implements vscode.Disposable {
   }
 
   /**
-   * Deduplicated project list for Git View: worktrees share branches with their main repository,
-   * so each unique `mainRoot` appears once with all of its local and remote branches.
+   * Deduplicated project list for Git Branch View lookups: worktrees share branches with their main repository,
+   * so each unique `mainRoot` maps to one repository summary with all of its local and remote branches.
    */
   listGitRepos(): GitRepoSummary[] {
     const byMain = new Map<string, ProjectRecord>();
@@ -132,6 +132,11 @@ export class ProjectManager implements vscode.Disposable {
           remote: br.remote,
         };
       });
+  }
+
+  /** Returns the deduplicated Git repository summary for a single `mainRoot`, if associated. */
+  getGitRepo(mainRoot: string): GitRepoSummary | undefined {
+    return this.listGitRepos().find((repo) => samePath(repo.mainRoot, mainRoot));
   }
 
   /** Associates a folder (main checkout, non-git folder, or linked worktree) with Agent Composer. */

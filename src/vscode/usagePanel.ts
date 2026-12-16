@@ -48,8 +48,9 @@ export class UsagePanelManager implements vscode.Disposable {
 
   private async refreshCurrent(): Promise<void> {
     if (!this.panel || !this.currentAgentId) return;
-    const agent = this.agents.get(this.currentAgentId);
+    const agent = this.agents.getInspectable(this.currentAgentId);
     if (!agent) return;
+    this.currentAgentId = agent.id;
     const usage = await this.agents.getUsage(agent.id);
     this.panel.webview.html = this.renderHtml(agent, usage, this.agents.summaryFor(agent));
   }
