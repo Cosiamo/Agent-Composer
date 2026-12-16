@@ -37,7 +37,8 @@ description: "Git branching, canary/release promotion flow, tagging, commit mess
 
 ## Commits
 - **Message format:**
-  - **Subject line:** Concise, descriptive single line (aim for ≤ 72 characters, no trailing period) summarizing the change, matching the repository history (e.g., `Adds conversation-focused Agent view`, `Preserves branch history with hide controls`).
+  - **Subject line:** Use a subsystem/scope prefix in `<Scope>: <Summary>` format — a capitalized short area name followed by `: ` and a capitalized, concise summary (aim for ≤ 72 characters total, no trailing period), matching the repository's present-tense style (e.g., `Git tree: Adds Working Changes panel`, `Sessions: Discovers Antigravity CLI transcripts`, `Git rules: Requires subsystem commit prefixes`). Merge, back-merge, and revert commits (`Merge ...`, `Back-merge ...`, `Revert ...`) do not require a scope prefix.
+  - **Scopes:** Prefer a consistent short area name for common subsystems (`Agent view`, `Git view`, `Git tree`, `Sessions`, `MCP`, `Git`, `CI`, `Docs`, `Release`, `Git rules`), or use another concise area name when a change falls outside these.
   - **Body:** Blank line followed by 1–2 brief paragraphs explaining *what* changed, *why*, and any notable behavior, documentation, or test coverage updates.
 - **Atomic commits:** Keep each commit scoped to one logical change. Do not bundle unrelated edits into a single commit.
 - **Explicit staging:** Stage files deliberately by path (`git add <paths>`) and review `git status` and `git diff --staged` before committing; avoid blanket `git add -A` or `git add .` that could pick up stray or unrelated files.
