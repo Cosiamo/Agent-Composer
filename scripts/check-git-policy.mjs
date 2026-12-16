@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const TOPIC_BRANCH_RE = /^(feature|fix|tooling|refactor|docs|test|chore|hotfix)\/[a-z0-9_]+$/;
-const RELEASE_BRANCH_RE = /^release\/(\d+)\.(\d+)\.(\d+)$/;
+const RELEASE_BRANCH_RE = /^release\/(\d+)\.(\d+)$/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
 const FORBIDDEN_PATH_PATTERNS = [
@@ -32,7 +32,7 @@ export function classifyBranch(branch) {
     return {
       valid: true,
       kind: 'release',
-      version: `${relMatch[1]}.${relMatch[2]}.${relMatch[3]}`,
+      line: `${relMatch[1]}.${relMatch[2]}`,
     };
   }
 
@@ -46,7 +46,7 @@ export function classifyBranch(branch) {
     kind: 'invalid',
     error:
       `Branch '${branch}' does not match .agents/rules/git.md naming conventions. ` +
-      'Expected master, canary, release/<MAJOR>.<MINOR>.<PATCH>, or ' +
+      'Expected master, canary, release/<MAJOR>.<MINOR>, or ' +
       '<type>/<snake_case> (feature|fix|tooling|refactor|docs|test|chore|hotfix).',
   };
 }
@@ -72,13 +72,14 @@ export function validatePromotionFlow(baseRef, headRef) {
     if (!allowed) {
       errors.push(
         `Cannot merge '${headRef}' directly into 'master'. ` +
-          'Only release/<MAJOR>.<MINOR>.<PATCH> or hotfix/<snake_case> branches may target master ' +
-          '(standard flow: <topic> -> canary -> release/<version> -> master).',
+          'Only release/<MAJOR>.<MINOR> or hotfix/<snake_case> branches may target master ' +
+          '(standard flow: <topic> -> canary -> release/<MAJOR>.<MINOR> -> master).',
       );
     } else if (head.kind === 'release') {
       notices.push(
         `Release promotion (${headRef} -> master): use "Create a merge commit" (preserve merge commits), ` +
-          `tag v${head.version} on master, back-merge master into canary, and retain ${headRef}.`,
+          `create an annotated v${head.line}.<PATCH> tag matching package.json on master, ` +
+          `back-merge master into canary, and retain ${headRef} as a maintenance branch.`,
       );
     } else {
       notices.push(
@@ -196,6 +197,27 @@ function compareSemver(a, b) {
 }
 
 /**
+ * Validates that `package-lock.json` top-level and root package versions match `expectedVersion`.
+ * @param {{ version?: string, packages?: Record<string, { version?: string }> } | null | undefined} headLockJson
+ * @param {string} expectedVersion
+ * @param {string[]} errors
+ */
+function validateLockfileVersion(headLockJson, expectedVersion, errors) {
+  if (!headLockJson) return;
+  if (headLockJson.version !== expectedVersion) {
+    errors.push(
+      `package-lock.json version ('${headLockJson.version ?? 'missing'}') must match package.json version '${expectedVersion}'.`,
+    );
+  }
+  const rootPkgVer = headLockJson.packages?.['']?.version;
+  if (rootPkgVer !== undefined && rootPkgVer !== expectedVersion) {
+    errors.push(
+      `package-lock.json packages[""].version ('${rootPkgVer}') must match package.json version '${expectedVersion}'.`,
+    );
+  }
+}
+
+/**
  * Validates `package.json` / `package-lock.json` versions on PRs targeting `master`.
  * @param {{
  *   baseRef: string,
@@ -217,45 +239,50 @@ export function validateReleaseVersion({
 
   const head = classifyBranch(headRef);
   const pkgVersion = headPackageJson?.version;
+  const baseVer = basePackageJson?.version;
 
   if (head.kind === 'release') {
-    if (pkgVersion !== head.version) {
+    const pkgMatch = pkgVersion ? SEMVER_RE.exec(pkgVersion) : null;
+    if (!pkgMatch) {
       errors.push(
-        `Release branch '${headRef}' requires package.json version '${head.version}', found '${pkgVersion ?? 'missing'}'.`,
+        `Release branch '${headRef}' requires a valid SemVer version (${head.line}.<PATCH>) in package.json (found '${pkgVersion ?? 'missing'}').`,
+      );
+      return errors;
+    }
+
+    const pkgLine = `${pkgMatch[1]}.${pkgMatch[2]}`;
+    if (pkgLine !== head.line) {
+      errors.push(
+        `Release branch '${headRef}' requires package.json version matching '${head.line}.*' (found '${pkgVersion}').`,
       );
     }
-    if (headLockJson) {
-      if (headLockJson.version !== head.version) {
+
+    if (baseVer && SEMVER_RE.test(baseVer)) {
+      const cmp = compareSemver(pkgVersion, baseVer);
+      if (!(cmp > 0)) {
         errors.push(
-          `package-lock.json version ('${headLockJson.version ?? 'missing'}') must match release version '${head.version}'.`,
-        );
-      }
-      const rootPkgVer = headLockJson.packages?.['']?.version;
-      if (rootPkgVer !== undefined && rootPkgVer !== head.version) {
-        errors.push(
-          `package-lock.json packages[""].version ('${rootPkgVer}') must match release version '${head.version}'.`,
+          `Release '${headRef}' into master must bump package.json version above master's '${baseVer}' (found '${pkgVersion}').`,
         );
       }
     }
+
+    validateLockfileVersion(headLockJson, pkgVersion, errors);
     return errors;
   }
 
   if (head.kind === 'topic' && head.type === 'hotfix') {
-    const baseVer = basePackageJson?.version;
     if (!pkgVersion || !SEMVER_RE.test(pkgVersion)) {
       errors.push(`Hotfix requires a valid SemVer version in package.json (found '${pkgVersion ?? 'missing'}').`);
-    } else if (baseVer && SEMVER_RE.test(baseVer)) {
-      const cmp = compareSemver(pkgVersion, baseVer);
-      if (!(cmp > 0)) {
-        errors.push(
-          `Hotfix into master must bump package.json version above '${baseVer}' (found '${pkgVersion}').`,
-        );
+    } else {
+      if (baseVer && SEMVER_RE.test(baseVer)) {
+        const cmp = compareSemver(pkgVersion, baseVer);
+        if (!(cmp > 0)) {
+          errors.push(
+            `Hotfix into master must bump package.json version above '${baseVer}' (found '${pkgVersion}').`,
+          );
+        }
       }
-    }
-    if (headLockJson && pkgVersion && headLockJson.version !== pkgVersion) {
-      errors.push(
-        `package-lock.json version ('${headLockJson.version ?? 'missing'}') must match package.json version '${pkgVersion}'.`,
-      );
+      validateLockfileVersion(headLockJson, pkgVersion, errors);
     }
   }
 
