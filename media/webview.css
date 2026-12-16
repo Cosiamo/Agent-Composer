@@ -734,9 +734,9 @@ button:focus-visible {
 }
 
 .commit-refs {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 48%;
+  flex: 0 0 auto;
+  min-inline-size: 0;
+  max-inline-size: 50%;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -745,8 +745,8 @@ button:focus-visible {
 
 .commit-ref {
   flex: 0 1 auto;
-  min-width: 0;
-  max-width: 110px;
+  min-inline-size: 0;
+  max-inline-size: 110px;
   padding: 0 5px;
   border-radius: 8px;
   border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, currentColor));
@@ -758,12 +758,14 @@ button:focus-visible {
 }
 
 .commit-ref.is-head {
+  flex-shrink: 0.2;
   color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
   border-color: var(--vscode-gitDecoration-addedResourceForeground, #34d399);
   font-weight: 600;
 }
 
 .commit-ref.is-worktree {
+  flex-shrink: 0.5;
   color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
   border-color: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
   font-weight: 600;
@@ -775,6 +777,7 @@ button:focus-visible {
 }
 
 .commit-ref.is-remote {
+  flex-shrink: 2;
   color: var(--vscode-descriptionForeground);
   border-style: dashed;
 }
@@ -1076,6 +1079,8 @@ button:focus-visible {
   justify-content: center;
   background: var(--vscode-sideBarSectionHeader-background, transparent);
   touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .split-handle.is-horizontal {

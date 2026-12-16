@@ -1617,15 +1617,18 @@ function buildResizeSplitter(
   splitter.addEventListener('pointerdown', (startEvent: PointerEvent) => {
     if (startEvent.button !== 0) return;
     startEvent.preventDefault();
+    const pointerId = startEvent.pointerId;
+    let finished = false;
     isResizingPanel = true;
     splitter.classList.add('is-dragging');
     try {
-      splitter.setPointerCapture(startEvent.pointerId);
+      splitter.setPointerCapture(pointerId);
     } catch {
-      // ignore
+      // ignore if capture is unavailable; window listeners below still complete the drag
     }
 
     const updateFromPointer = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const rect = workspace.getBoundingClientRect();
       if (isVerticalAxis) {
         if (rect.height <= 0) return;
@@ -1644,12 +1647,19 @@ function buildResizeSplitter(
       }
     };
 
-    const finishDrag = (ev: PointerEvent) => {
-      splitter.removeEventListener('pointermove', updateFromPointer);
-      splitter.removeEventListener('pointerup', finishDrag);
-      splitter.removeEventListener('pointercancel', finishDrag);
+    const finishDrag = (ev?: Event) => {
+      if (finished) return;
+      if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) return;
+      finished = true;
+      window.removeEventListener('pointermove', updateFromPointer);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('blur', finishDrag);
+      splitter.removeEventListener('lostpointercapture', finishDrag);
       try {
-        splitter.releasePointerCapture(ev.pointerId);
+        if (splitter.hasPointerCapture?.(pointerId)) {
+          splitter.releasePointerCapture(pointerId);
+        }
       } catch {
         // ignore
       }
@@ -1663,9 +1673,11 @@ function buildResizeSplitter(
       }
     };
 
-    splitter.addEventListener('pointermove', updateFromPointer);
-    splitter.addEventListener('pointerup', finishDrag);
-    splitter.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('pointermove', updateFromPointer);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
+    splitter.addEventListener('lostpointercapture', finishDrag);
   });
 
   return splitter;
