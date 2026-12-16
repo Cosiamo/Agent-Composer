@@ -2,6 +2,52 @@ export type HarnessId = 'claude' | 'codex' | 'antigravity';
 
 export type AgentStatus = 'starting' | 'idle' | 'working' | 'needs-you' | 'done' | 'running' | 'stopped';
 
+export type CommitGraphScope = 'all' | 'current';
+
+export type CommitRefKind = 'head' | 'local' | 'remote' | 'tag';
+
+export type WorkingPanelPosition = 'top' | 'bottom' | 'left' | 'right';
+
+export type WorkingFileStatus = 'M' | 'A' | 'D' | 'R' | 'U' | 'C';
+
+/** A single file with staged, unstaged, or untracked working-tree changes. */
+export interface WorkingFileChange {
+  /** Path relative to the checkout root, forward slashes. */
+  path: string;
+  oldPath?: string;
+  status: WorkingFileStatus;
+  indexStatus: string;
+  worktreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+  added?: number;
+  removed?: number;
+}
+
+export interface GitStashEntry {
+  /** Stash selector such as `stash@{0}`. */
+  ref: string;
+  index: number;
+  message: string;
+  /** Unix timestamp in seconds. */
+  timestamp: number;
+}
+
+export interface GitPushStatus {
+  branch?: string;
+  detachedHead: boolean;
+  hasHeadCommit: boolean;
+  upstreamRef?: string;
+  remoteName?: string;
+  aheadCount: number;
+  behindCount: number;
+  canPush: boolean;
+  needsPublish: boolean;
+  remotes: string[];
+}
+
 /** 1-based, inclusive line range. */
 export interface LineRange {
   start: number;

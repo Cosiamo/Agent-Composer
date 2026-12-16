@@ -192,6 +192,37 @@ test('Antigravity session parsing extracts title, untruncated last reply, and fa
   assert.equal(usage?.totalTokens, 1200);
   assert.equal(usage?.turns, 1);
 
+  // Real Antigravity CLI transcripts log top-level input_tokens, cache_read_tokens, and output_tokens per step
+  const sidReal = uuid(30);
+  const realCompact = writeAgy(home, sidReal, [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\nCheck folder lock\n</USER_REQUEST>' },
+    {
+      type: 'PLANNER_RESPONSE',
+      model: 'gemini-4-neon-xhigh',
+      input_tokens: 10000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+      tool_calls: [{ name: 'run_command' }],
+    },
+    {
+      type: 'PLANNER_RESPONSE',
+      model: 'gemini-4-neon-xhigh',
+      input_tokens: 3000,
+      cache_read_tokens: 40000,
+      output_tokens: 100,
+      content: 'Stopped the lingering process.',
+    },
+  ]);
+  const realUsage = await readAntigravityUsage(realCompact);
+  assert.equal(realUsage?.model, 'gemini-4-neon-xhigh');
+  assert.equal(realUsage?.inputTokens, 13000);
+  assert.equal(realUsage?.cachedTokens, 40000);
+  assert.equal(realUsage?.outputTokens, 600);
+  assert.equal(realUsage?.totalTokens, 53600);
+  assert.equal(realUsage?.contextUsedTokens, 43000);
+  assert.equal(realUsage?.turns, 2);
+  assert.equal(await readAntigravityLastResponse(realCompact), 'Stopped the lingering process.');
+
   fs.rmSync(home, { recursive: true, force: true });
 });
 

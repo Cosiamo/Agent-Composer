@@ -302,6 +302,27 @@ function codexInteractive(meta: any): boolean {
   return (meta?.source === 'cli' || meta?.source === 'vscode') && !meta.parent_thread_id;
 }
 
+export interface CodexHeadInfo {
+  interactive: boolean;
+  cwd?: string;
+  id?: string;
+}
+
+/** Peeks at line 1 (`session_meta`) of a Codex rollout file to check interactivity and working directory. */
+export async function readCodexHead(file: string): Promise<CodexHeadInfo> {
+  let info: CodexHeadInfo = { interactive: false };
+  await scanHead(file, HEAD_BYTES, (e) => {
+    const meta = e.type === 'session_meta' ? (e.payload ?? {}) : {};
+    info = {
+      interactive: codexInteractive(meta) && typeof meta.id === 'string' && typeof meta.cwd === 'string',
+      cwd: typeof meta.cwd === 'string' ? meta.cwd : undefined,
+      id: typeof meta.id === 'string' ? meta.id : undefined,
+    };
+    return true;
+  });
+  return info;
+}
+
 /** Reads one Codex conversation file (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`). */
 export async function readCodexSession(
   file: string,
@@ -493,49 +514,74 @@ export async function readAntigravitySession(file: string, meta?: AntigravitySes
 /** Reads the latest assistant reply from an Antigravity transcript (`transcript_full.jsonl` preferred). */
 export async function readAntigravityLastResponse(transcriptPath: string): Promise<string | undefined> {
   const full = path.join(path.dirname(transcriptPath), 'transcript_full.jsonl');
-  const file = (await isFile(full)) ? full : (await isFile(transcriptPath)) ? transcriptPath : undefined;
-  if (!file) return undefined;
-  const stat = await fs.promises.stat(file);
-  const entries = await tailEntries(file, stat.size, TAIL_BYTES);
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i];
-    if (e?.type !== 'PLANNER_RESPONSE') continue;
-    const text = typeof e.content === 'string' ? e.content : typeof e.response === 'string' ? e.response : undefined;
-    if (text?.trim()) return text.trim();
+  const candidates =
+    path.basename(transcriptPath) === 'transcript_full.jsonl' ? [transcriptPath] : [full, transcriptPath];
+
+  for (const file of candidates) {
+    if (!(await isFile(file))) continue;
+    const stat = await fs.promises.stat(file);
+    const entries = await tailEntries(file, stat.size, TAIL_BYTES);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.type !== 'PLANNER_RESPONSE') continue;
+      const text = typeof e.content === 'string' ? e.content : typeof e.response === 'string' ? e.response : undefined;
+      if (text?.trim()) return text.trim();
+    }
   }
   return undefined;
 }
 
-/** Reads turn counts and any logged token usage from an Antigravity transcript as a fallback when no live hook usage is stored. */
+/** Reads turn counts and logged token usage from an Antigravity transcript as a fallback when no live hook usage is stored. */
 export async function readAntigravityUsage(transcriptPath: string): Promise<AgentUsage | undefined> {
   if (!(await isFile(transcriptPath))) return undefined;
   const stat = await fs.promises.stat(transcriptPath);
   let turns = 0;
   let model: string | undefined;
   let inputTokens = 0;
+  let cachedTokens = 0;
   let outputTokens = 0;
   let hasTokens = false;
+  let lastContextTokens: number | undefined;
 
   await scanAll(transcriptPath, (e) => {
     if (e?.type !== 'PLANNER_RESPONSE') return;
     turns++;
     if (typeof e.model === 'string' && e.model.trim()) model = e.model.trim();
-    const u = e.usage ?? e.token_usage;
-    if (u && typeof u === 'object') {
-      const inp = finiteNum(u.input_tokens) ?? finiteNum(u.prompt_tokens);
-      const out = finiteNum(u.output_tokens) ?? finiteNum(u.completion_tokens);
-      if (inp !== undefined || out !== undefined) {
-        inputTokens += inp ?? 0;
-        outputTokens += out ?? 0;
-        hasTokens = true;
-      }
+    const u =
+      e.usage && typeof e.usage === 'object'
+        ? e.usage
+        : e.token_usage && typeof e.token_usage === 'object'
+          ? e.token_usage
+          : undefined;
+    const inp = finiteNum(e.input_tokens) ?? finiteNum(u?.input_tokens) ?? finiteNum(u?.prompt_tokens);
+    const cacheRead =
+      finiteNum(e.cache_read_tokens) ??
+      finiteNum(u?.cache_read_tokens) ??
+      finiteNum(u?.cache_read_input_tokens) ??
+      finiteNum(u?.cached_tokens);
+    const out = finiteNum(e.output_tokens) ?? finiteNum(u?.output_tokens) ?? finiteNum(u?.completion_tokens);
+    if (inp !== undefined || cacheRead !== undefined || out !== undefined) {
+      inputTokens += inp ?? 0;
+      cachedTokens += cacheRead ?? 0;
+      outputTokens += out ?? 0;
+      hasTokens = true;
+      const ctx = (inp ?? 0) + (cacheRead ?? 0);
+      if (ctx > 0) lastContextTokens = ctx;
     }
   });
 
   if (!turns && !hasTokens && !model) return undefined;
   return {
     ...(model ? { model } : {}),
-    ...(hasTokens ? { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens } : {}),
+    ...(hasTokens
+      ? {
+          inputTokens,
+          outputTokens,
+          ...(cachedTokens > 0 ? { cachedTokens } : {}),
+          totalTokens: inputTokens + cachedTokens + outputTokens,
+          ...(lastContextTokens !== undefined ? { contextUsedTokens: lastContextTokens } : {}),
+        }
+      : {}),
     ...(turns > 0 ? { turns } : {}),
     source: 'session',
     updatedAt: stat.mtimeMs,

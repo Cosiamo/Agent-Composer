@@ -84,9 +84,17 @@ export function buildBranchTree(
       fullName: b.name,
       remote: b.remote,
       remoteRef: b.remoteRef,
+      remoteName: b.remoteName,
       isCurrent,
       checkedOutInWorktree,
       checkedOutAt: b.checkedOutAt,
+      ...(b.behindCount && b.behindCount > 0
+        ? {
+            behindCount: b.behindCount,
+            ...(b.behindRemoteRef ? { behindRemoteRef: b.behindRemoteRef } : {}),
+            ...(b.behindRemoteName ? { behindRemoteName: b.behindRemoteName } : {}),
+          }
+        : {}),
     });
   }
 
