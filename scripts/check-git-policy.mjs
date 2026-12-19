@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const TOPIC_BRANCH_RE = /^(feature|fix|tooling|refactor|docs|test|chore|hotfix)\/[a-z0-9_]+$/;
+const TOPIC_BRANCH_RE = /^(feature|fix|tooling|refactor|docs|test|chore)\/[a-z0-9_]+$/;
 const RELEASE_BRANCH_RE = /^release\/(\d+)\.(\d+)$/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -47,7 +47,7 @@ export function classifyBranch(branch) {
     error:
       `Branch '${branch}' does not match .agents/rules/git.md naming conventions. ` +
       'Expected master, canary, release/<MAJOR>.<MINOR>, or ' +
-      '<type>/<snake_case> (feature|fix|tooling|refactor|docs|test|chore|hotfix).',
+      '<type>/<snake_case> (feature|fix|tooling|refactor|docs|test|chore).',
   };
 }
 
@@ -68,23 +68,17 @@ export function validatePromotionFlow(baseRef, headRef) {
   if (errors.length > 0) return { errors, notices };
 
   if (base.kind === 'master') {
-    const allowed = head.kind === 'release' || (head.kind === 'topic' && head.type === 'hotfix');
-    if (!allowed) {
+    if (head.kind !== 'release') {
       errors.push(
         `Cannot merge '${headRef}' directly into 'master'. ` +
-          'Only release/<MAJOR>.<MINOR> or hotfix/<snake_case> branches may target master ' +
+          'Only release/<MAJOR>.<MINOR> branches may target master ' +
           '(standard flow: <topic> -> canary -> release/<MAJOR>.<MINOR> -> master).',
-      );
-    } else if (head.kind === 'release') {
-      notices.push(
-        `Release promotion (${headRef} -> master): use "Create a merge commit" (preserve merge commits), ` +
-          `create an annotated v${head.line}.<PATCH> tag matching package.json on master, ` +
-          `back-merge master into canary, and retain ${headRef} as a maintenance branch.`,
       );
     } else {
       notices.push(
-        `Hotfix (${headRef} -> master): use "Create a merge commit", tag the new patch version, ` +
-          'and back-merge master into any active release/* branch and canary.',
+        `Release promotion (${headRef} -> master): use "Create a merge commit" (preserve merge commits), ` +
+          `create an annotated v${head.line}.<PATCH> tag matching package.json on ${headRef}, ` +
+          `and back-merge master into canary.`,
       );
     }
     return { errors, notices };
@@ -93,28 +87,22 @@ export function validatePromotionFlow(baseRef, headRef) {
   if (base.kind === 'release') {
     const allowed =
       head.kind === 'canary' ||
-      head.kind === 'master' ||
       (head.kind === 'topic' && (head.type === 'fix' || head.type === 'chore'));
     if (!allowed) {
       errors.push(
         `Cannot merge '${headRef}' into '${baseRef}'. ` +
-          'Release branches only accept canary, fix/<snake_case>, chore/<snake_case>, or master (hotfix back-merge).',
+          'Release branches only accept canary, fix/<snake_case>, or chore/<snake_case>.',
       );
-    } else if (head.kind === 'canary' || head.kind === 'master') {
+    } else if (head.kind === 'canary') {
       notices.push(
-        `Promotion/back-merge (${headRef} -> ${baseRef}): use "Create a merge commit" (do not squash) per .agents/rules/git.md.`,
+        `Promotion (${headRef} -> ${baseRef}): use "Create a merge commit" (do not squash) per .agents/rules/git.md.`,
       );
     }
     return { errors, notices };
   }
 
   if (base.kind === 'canary') {
-    if (head.kind === 'topic' && head.type === 'hotfix') {
-      errors.push(
-        `Cannot merge '${headRef}' directly into 'canary'. ` +
-          'Hotfix branches must merge into master first, then back-merge master into canary.',
-      );
-    } else if (head.kind === 'master' || head.kind === 'release') {
+    if (head.kind === 'master' || head.kind === 'release') {
       notices.push(
         `Back-merge (${headRef} -> canary): use "Create a merge commit" (do not squash) per .agents/rules/git.md.`,
       );
@@ -268,22 +256,6 @@ export function validateReleaseVersion({
 
     validateLockfileVersion(headLockJson, pkgVersion, errors);
     return errors;
-  }
-
-  if (head.kind === 'topic' && head.type === 'hotfix') {
-    if (!pkgVersion || !SEMVER_RE.test(pkgVersion)) {
-      errors.push(`Hotfix requires a valid SemVer version in package.json (found '${pkgVersion ?? 'missing'}').`);
-    } else {
-      if (baseVer && SEMVER_RE.test(baseVer)) {
-        const cmp = compareSemver(pkgVersion, baseVer);
-        if (!(cmp > 0)) {
-          errors.push(
-            `Hotfix into master must bump package.json version above '${baseVer}' (found '${pkgVersion}').`,
-          );
-        }
-      }
-      validateLockfileVersion(headLockJson, pkgVersion, errors);
-    }
   }
 
   return errors;
